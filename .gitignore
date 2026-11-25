@@ -1,0 +1,21 @@
+# 파이썬 가상환경·캐시
+.venv/
+__pycache__/
+*.pyc
+
+# 카카오톡 APK (용량이 크고 남의 앱 파일이라 올리지 않음)
+*.apk
+*.apkm
+*.xapk
+!vm/iris-patch/Iris-patched.apk
+
+# setup_vm.sh가 내려받는 공식 Iris 파일
+vm/iris/
+
+# 실행 중에 생기는 파일 (실제 사람 이름이 들어 있음)
+bot/names.json
+*.tmp
+
+# 비밀 정보
+*.env
+.kakaobot_openai_key

@@ -1,0 +1,88 @@
+diff --git a/app/src/main/java/party/qwer/iris/IrisServer.kt b/app/src/main/java/party/qwer/iris/IrisServer.kt
+index cdea72b..afa0745 100644
+--- a/app/src/main/java/party/qwer/iris/IrisServer.kt
++++ b/app/src/main/java/party/qwer/iris/IrisServer.kt
+@@ -151,9 +151,53 @@ class IrisServer(private val kakaoDB: KakaoDB) {
+         } catch (e: Exception) {
+             println("IrisServer: Failed to extract NotificationReferer: ${e.message}")
+         }
++        // KakaoTalk 26.x: shared_prefs 가 DataStore(files/datastore/Hardware.preferences_pb)로 옮겨졌다.
++        extractNotificationRefererFromDataStore()?.let {
++            println("IrisServer: NotificationReferer extracted from DataStore (len=${it.length})")
++            return it
++        }
+         return "Iris"
+     }
+ 
++    /**
++     * Preferences DataStore(protobuf)에서 NotificationReferer 문자열을 꺼낸다.
++     * 구조: map entry = key(string) 다음에 0x12 <len> [0x2a <len> <string>] (Value.string = field 5).
++     */
++    private fun extractNotificationRefererFromDataStore(): String? = runCatching {
++        val file = File("${PathUtils.getAppPath()}files/datastore/Hardware.preferences_pb")
++        if (!file.isFile) return@runCatching null
++        val bytes = file.readBytes()
++        val key = "NotificationReferer".toByteArray(Charsets.UTF_8)
++        var start = -1
++        outer@ for (i in 0..bytes.size - key.size) {
++            for (k in key.indices) if (bytes[i + k] != key[k]) continue@outer
++            start = i + key.size
++            break
++        }
++        if (start < 0) return@runCatching null
++        var p = start
++        fun varint(): Int {
++            var result = 0
++            var shift = 0
++            while (p < bytes.size) {
++                val b = bytes[p++].toInt() and 0xff
++                result = result or ((b and 0x7f) shl shift)
++                if (b and 0x80 == 0) return result
++                shift += 7
++            }
++            return -1
++        }
++        if (p >= bytes.size || bytes[p++].toInt() != 0x12) return@runCatching null
++        varint()
++        if (p >= bytes.size || bytes[p++].toInt() != 0x2a) return@runCatching null
++        val len = varint()
++        if (len <= 0 || p + len > bytes.size) return@runCatching null
++        String(bytes, p, len, Charsets.UTF_8)
++    }.getOrElse {
++        println("IrisServer: DataStore NotificationReferer read failed: ${it.message}")
++        null
++    }
++
+     @Synchronized
+     fun start(): Boolean {
+         if (engineRef != null) return true
+diff --git a/app/src/main/java/party/qwer/iris/Replier.kt b/app/src/main/java/party/qwer/iris/Replier.kt
+index 3f35767..c21abac 100644
+--- a/app/src/main/java/party/qwer/iris/Replier.kt
++++ b/app/src/main/java/party/qwer/iris/Replier.kt
+@@ -148,6 +148,8 @@ class Replier {
+                 )
+                 putExtra("noti_referer", referer)
+                 putExtra("chat_id", chatId)
++                // KakaoTalk 26.x: 다중 계정 지원으로 recipient_id(받는 계정의 user_id)가 없으면 답장을 버린다.
++                if (Configurable.botId > 0L) putExtra("recipient_id", Configurable.botId)
+ 
+                 putExtra("is_chat_thread_notification", threadId != null)
+                 if (threadId != null) {
+diff --git a/app/src/main/java/party/qwer/iris/UserDbSaltStore.kt b/app/src/main/java/party/qwer/iris/UserDbSaltStore.kt
+index f2d5d98..e6c6ecf 100644
+--- a/app/src/main/java/party/qwer/iris/UserDbSaltStore.kt
++++ b/app/src/main/java/party/qwer/iris/UserDbSaltStore.kt
+@@ -62,7 +62,11 @@ object UserDbSaltStore {
+ 
+     fun loadSeed(): Long? {
+         val base = runCatching { PathUtils.getAppPath() }.getOrNull() ?: return null
+-        for (rel in CANDIDATES) {
++        // KakaoTalk 26.x: 계정별 폴더(files/datastore/<해시>/)로 옮겨졌고 파일 이름도 Features.preferences_pb 로 바뀌었다.
++        val perAccount = File(base, "files/datastore").listFiles { f -> f.isDirectory }.orEmpty()
++            .sortedByDescending { it.lastModified() }
++            .flatMap { dir -> listOf("Features.preferences_pb", FILE).map { "files/datastore/${dir.name}/$it" } }
++        for (rel in CANDIDATES + perAccount) {
+             val f = File(base, rel)
+             if (!f.isFile) continue
+             val parsed = runCatching { parseLong(f) }

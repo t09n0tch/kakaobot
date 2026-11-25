@@ -1,0 +1,2 @@
+irispy-client==0.2.2
+openai==3.59.0

@@ -1,0 +1,23 @@
+[Unit]
+Description=KakaoTalk group-chat bot (irispy-client)
+After=iris.service
+Wants=iris.service
+
+[Service]
+User=@USER@
+WorkingDirectory=@HERE@/bot
+# 봇 설정은 여기서 바꾼다 (BOT_ROOMS: 반응할 방 이름, 쉼표 구분. 비우면 모든 방)
+Environment=IRIS_URL=127.0.0.1:3000
+Environment=BOT_PREFIX=!
+Environment=BOT_ROOMS=
+Environment=PYTHONUNBUFFERED=1
+# OpenAI 키와 모델은 /etc/kakaobot.env (root만 읽기, 600)에 둔다. 없으면 LLM 없이 돈다.
+#   OPENAI_API_KEY=sk-...
+#   OPENAI_MODEL=<모델 이름>
+EnvironmentFile=-/etc/kakaobot.env
+ExecStart=@HERE@/bot/.venv/bin/python bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

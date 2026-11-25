@@ -1,0 +1,26 @@
+{
+  "_설명": "방마다 봇 역할을 정한다. 방 ID는 그 방에서 !방정보 를 보내면 나온다. 고치면 다음 메시지부터 바로 적용된다 (재시작 필요 없음).",
+  "_persona": "personas/<이름>.txt 의 말투로 !봇 질문에 답한다",
+  "_translate": "true 면 그 방의 모든 메시지를 한국어<->영어로 자동 번역한다 (personas/translator.txt)",
+  "_예시": {
+    "438629101923817": {
+      "persona": "witty"
+    },
+    "4927311193957578": {
+      "persona": "default",
+      "translate": true
+    }
+  },
+  "_owners": "!역할, !번역 명령을 쓸 수 있는 카카오톡 user_id 목록",
+  "owners": [
+    "59291603"
+  ],
+  "default": {
+    "persona": "witty"
+  },
+  "rooms": {
+    "438629101923817": {
+      "persona": "witty"
+    }
+  }
+}

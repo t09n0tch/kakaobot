@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep KakaoTalk in the foreground inside Redroid (no push without Play services)
+After=docker.service iris.service
+Wants=docker.service
+
+[Service]
+User=@USER@
+ExecStart=@HERE@/vm/kakao_keepfront.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
