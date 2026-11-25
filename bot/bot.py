@@ -27,7 +27,8 @@ PREFIX = os.environ.get("BOT_PREFIX", "!")
 ALLOWED_ROOMS = {r.strip() for r in os.environ.get("BOT_ROOMS", "").split(",") if r.strip()}
 
 # LLM 설정 (키는 /etc/kakaobot.env 에 둔다. 소스나 서비스 파일에 넣지 않는다)
-OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "")                         # "! 질문" 답변용
+TRANSLATE_MODEL = os.environ.get("TRANSLATE_MODEL", "") or OPENAI_MODEL     # 번역 방용 (빠른 모델). 비우면 OPENAI_MODEL
 CONTEXT_MESSAGES = int(os.environ.get("BOT_CONTEXT_MESSAGES", "40"))   # 맥락으로 읽을 최근 메시지 수 (최대 100)
 CONTEXT_MINUTES = int(os.environ.get("BOT_CONTEXT_MINUTES", "180"))    # 이보다 오래된 메시지는 읽지 않음
 CONTEXT_CHARS = 6000                                                   # 맥락 전체 글자 수 상한 (넘으면 오래된 것부터 버림)
@@ -77,7 +78,10 @@ _names: dict[str, str] = _load_names()
 
 
 def remember_name(chat: ChatContext) -> None:
-    uid, name = str(chat.sender.id), chat.sender.name
+    _save_name(str(chat.sender.id), chat.sender.name)
+
+
+def _save_name(uid: str, name: str | None) -> None:
     if not name or _names.get(uid) == name:
         return
     with _lock:
@@ -189,11 +193,11 @@ def _answer_persona(chat: ChatContext) -> str:
 
 def translate(chat: ChatContext, text: str) -> str | None:
     """번역 방의 일반 메시지를 번역한다. 번역할 게 없으면 None."""
-    if _client is None or not OPENAI_MODEL or not text.strip():
+    if _client is None or not TRANSLATE_MODEL or not text.strip():
         return None
     try:
         resp = _client.chat.completions.create(
-            model=OPENAI_MODEL,
+            model=TRANSLATE_MODEL,
             messages=[
                 {"role": "system", "content": load_persona(TRANSLATOR) + TRANSLATE_RULES},
                 {"role": "user", "content": text[:MAX_INPUT]},
@@ -205,6 +209,22 @@ def translate(chat: ChatContext, text: str) -> str | None:
         print(f"[translate] {type(e).__name__}: {e}")
         return None
     return None if out in ("", "-") else out
+
+
+def room_display_name(chat: ChatContext) -> str:
+    """방 이름. 이름을 따로 안 정한 단톡방은 카카오톡처럼 멤버 이름을 나열한다."""
+    room = int(chat.room.id)
+    try:
+        name = (requests.get(f"http://{IRIS_URL}/room/name/{room}", timeout=5).json().get("payload") or {}).get("name")
+        members = (requests.get(f"http://{IRIS_URL}/room/{room}/members", timeout=5).json().get("payload") or {}).get("members") or []
+    except Exception:
+        return chat.room.name or "-"
+    others = [m for m in members if str(m.get("user_id")) != str(chat._bot_id)]
+    if len(others) >= 2 or not name:  # 단톡방인데 이름이 없으면 Iris가 보낸 사람 이름을 주므로 멤버로 만든다
+        listed = sorted(m.get("nickname") or _name_of(str(m.get("user_id")), chat._bot_id) for m in others)
+        if listed and (not name or name in listed):
+            return ", ".join(listed)
+    return name or chat.room.name or "-"
 
 
 def reset_context(chat: ChatContext) -> None:
@@ -298,7 +318,7 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
         cfg = room_config(chat)
         chat.reply(
             f"[이 방 설정]\n"
-            f"방 이름: {chat.room.name or '-'}\n"
+            f"방 이름: {room_display_name(chat)}\n"
             f"방 ID: {chat.room.id}\n"
             f"역할: {cfg['persona']}\n"
             f"\n[바꾸기]\n"
@@ -309,8 +329,23 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
 
 @bot.on_event("new_member")
 def on_new_member(chat: ChatContext):
-    if is_target(chat):
-        chat.reply(f"{chat.sender.name or '새 멤버'}님 어서 오세요!")
+    """입장 메시지(JSON)의 members 에서 들어온 사람 이름을 꺼내 인사한다.
+    sender 는 초대한 사람이라 쓰지 않는다. 봇 자신이 초대된 경우는 인사하지 않는다."""
+    if ALLOWED_ROOMS and chat.room.name not in ALLOWED_ROOMS:
+        return
+    try:
+        members = json.loads(chat.message.msg or "{}").get("members") or []
+    except Exception:
+        members = []
+    names = []
+    for m in members:
+        uid, nick = str(m.get("userId", "")), m.get("nickName")
+        if uid and nick:
+            _save_name(uid, nick)  # 이름을 못 읽는 사람도 입장 메시지로 이름을 알게 된다
+        if uid and uid != str(chat._bot_id):
+            names.append(nick or _name_of(uid, chat._bot_id))
+    if names:
+        chat.reply(f"{', '.join(names)}님 어서 오세요!")
 
 
 @bot.on_event("error")
@@ -320,6 +355,6 @@ def on_error(err):
 
 if __name__ == "__main__":
     print(f"Iris {IRIS_URL} 에 연결합니다 (접두사 '{PREFIX}', 방 제한: {sorted(ALLOWED_ROOMS) or '없음'})")
-    print(f"LLM: {OPENAI_MODEL if _client and OPENAI_MODEL else '꺼짐 (따라 말하기)'}"
+    print(f"LLM: 질문 {OPENAI_MODEL if _client and OPENAI_MODEL else '꺼짐 (따라 말하기)'}, 번역 {TRANSLATE_MODEL or '-'}"
           f" / 맥락: 최근 {CONTEXT_MESSAGES}개·{CONTEXT_MINUTES}분 / 기억한 이름 {len(_names)}명")
     bot.run()

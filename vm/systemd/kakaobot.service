@@ -13,7 +13,8 @@ Environment=BOT_ROOMS=
 Environment=PYTHONUNBUFFERED=1
 # OpenAI 키와 모델은 /etc/kakaobot.env (root만 읽기, 600)에 둔다. 없으면 LLM 없이 돈다.
 #   OPENAI_API_KEY=sk-...
-#   OPENAI_MODEL=<모델 이름>
+#   OPENAI_MODEL=<모델 이름>        (! 질문 답변)
+#   TRANSLATE_MODEL=<모델 이름>     (번역 방. 비우면 OPENAI_MODEL)
 EnvironmentFile=-/etc/kakaobot.env
 ExecStart=@HERE@/bot/.venv/bin/python bot.py
 Restart=always

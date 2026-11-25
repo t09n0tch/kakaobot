@@ -38,7 +38,13 @@ SCENARIO = [
     (event("! 오늘 뭐 먹지", "철수", 456, log_id=5),   {"room": "123", "data": "철수님: 오늘 뭐 먹지"}),  # "! <질문>" → 봇 호출
     (event("!중요", "철수", 456, log_id=7),           None),   # 붙여 쓴 모르는 말 → 무시
     (event("! ?", "철수", 456, log_id=8),             None),   # 글자 없음 → 무시
-    (event("", "민수", 458, origin="NEWMEM", log_id=6), {"room": "123", "data": "민수님 어서 오세요!"}),
+    # 입장: 보낸 사람은 초대한 사람(철수), 들어온 사람은 members 에 있다
+    (event(json.dumps({"inviter": {"userId": 456, "nickName": "철수"},
+                       "members": [{"userId": 458, "nickName": "민수"}], "feedType": 1}),
+           "철수", 456, origin="NEWMEM", log_id=6),     {"room": "123", "data": "민수님 어서 오세요!"}),
+    (event(json.dumps({"inviter": {"userId": 456, "nickName": "철수"},
+                       "members": [{"userId": BOT_ID, "nickName": "봇"}], "feedType": 1}),
+           "철수", 456, origin="NEWMEM", log_id=10),    None),   # 봇 자신이 초대됨 → 인사 안 함
 ]
 
 replies = []
