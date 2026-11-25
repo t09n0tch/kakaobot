@@ -1,5 +1,30 @@
+diff --git a/app/src/main/java/party/qwer/iris/CryptoUserDatabaseReader.kt b/app/src/main/java/party/qwer/iris/CryptoUserDatabaseReader.kt
+index 130fd52..2104718 100644
+--- a/app/src/main/java/party/qwer/iris/CryptoUserDatabaseReader.kt
++++ b/app/src/main/java/party/qwer/iris/CryptoUserDatabaseReader.kt
+@@ -75,6 +75,20 @@ object CryptoUserDatabaseReader {
+      */
+     fun queryUserName(userId: Long): String? = lookupName(userId)
+ 
++    /** 진단용: 복호화된 사용자 DB 사본에 읽기 전용 SQL 을 실행한다 (POST /userdb-query). */
++    fun rawRows(sql: String, args: Array<String>): List<Map<String, String?>> =
++        snapshot.use(::keyProvider) { database ->
++            database.rawQuery(sql, args).use { c ->
++                val out = ArrayList<Map<String, String?>>()
++                while (c.moveToNext() && out.size < 500) {
++                    out.add((0 until c.columnCount).associate { i ->
++                        c.getColumnName(i) to runCatching { c.getString(i) }.getOrElse { "<blob>" }
++                    })
++                }
++                out
++            }
++        } ?: throw IllegalStateException("crypto_user_database 를 열 수 없음")
++
+     private fun lookupName(userId: Long): String? =
+         snapshot.use(::keyProvider) { database ->
+             database.rawQuery(
 diff --git a/app/src/main/java/party/qwer/iris/IrisServer.kt b/app/src/main/java/party/qwer/iris/IrisServer.kt
-index cdea72b..afa0745 100644
+index cdea72b..20b5327 100644
 --- a/app/src/main/java/party/qwer/iris/IrisServer.kt
 +++ b/app/src/main/java/party/qwer/iris/IrisServer.kt
 @@ -151,9 +151,53 @@ class IrisServer(private val kakaoDB: KakaoDB) {
@@ -56,6 +81,27 @@ index cdea72b..afa0745 100644
      @Synchronized
      fun start(): Boolean {
          if (engineRef != null) return true
+@@ -575,6 +619,20 @@ class IrisServer(private val kakaoDB: KakaoDB) {
+                         }
+                     }
+ 
++                    // ── 진단용: crypto_user_database 읽기 (SELECT 만) ──
++                    post("/userdb-query") {
++                        val req = call.receive<QueryRequest>()
++                        try {
++                            val sql = req.query?.trim() ?: throw Exception("missing query")
++                            if (!sql.startsWith("select", ignoreCase = true) && !sql.startsWith("pragma table_info", ignoreCase = true))
++                                throw Exception("SELECT / PRAGMA table_info 만 허용")
++                            val args = req.bind?.map { it.content }?.toTypedArray() ?: emptyArray()
++                            call.respond(QueryResponse(data = CryptoUserDatabaseReader.rawRows(sql, args)))
++                        } catch (e: Exception) {
++                            call.respond(QueryResponse(data = emptyList(), error = e.message))
++                        }
++                    }
++
+                     // ── crypto_database 全文 검색 ───────────────
+                     route("/search") {
+                         post {
 diff --git a/app/src/main/java/party/qwer/iris/Replier.kt b/app/src/main/java/party/qwer/iris/Replier.kt
 index 3f35767..c21abac 100644
 --- a/app/src/main/java/party/qwer/iris/Replier.kt
