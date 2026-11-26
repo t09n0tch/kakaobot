@@ -18,9 +18,9 @@ flowchart LR
 - [x] `setup_vm.sh` 실행, 결과 기록 — 한 번에 통과. 커널 7.0.0-1017-gcp에서 binder_linux 기본 로드, Android 14 부팅, Iris v0.34 MD5 확인, 재시작 0회. ABI에 arm64-v8a·armeabi-v7a 있음(ARM 번역 포함)
 - [x] 카카오톡 APK 구하기 (공식 서명 확인), 설치 — APKMirror 26.10.1(29261010) arm64. 28개 APK 모두 같은 인증서(O=kakao, OU=kakaoteam, 2010-08-22 발급, SHA-256 `2b06cc3d…d2ce`). base+arm64+ko+en+xxhdpi+xxxhdpi를 install-multiple로 설치, ndk_translation(aarch64)으로 로그인 화면까지 실행 확인 (2026-11-25)
 - [x] 남는 회선 계정으로 로그인 (한 번에 신중하게) — 메인 기기로 로그인 성공 (2026-11-25)
-- [ ] 봇 계정을 단톡방에 초대, `!핑` 테스트 — 1대1 채팅에서 `!핑`→`퐁` 성공 (2026-11-25, 패치한 Iris). 단톡방은 아직
-- [ ] 실제 Iris 메시지 형식이 가짜 서버와 같은지 확인
-- [x] 대화 기능: 어떤 LLM을 쓸지 정하고 `generate_reply()` 구현 — OpenAI `gpt-6.1-terra` (Chat Completions, 방마다 최근 6턴 기억, 5초 쿨다운, `!초기화`). 키·모델은 VM `/etc/kakaobot.env`(root 600) (2026-11-25)
+- [x] 봇 계정을 단톡방에 초대, 테스트 — 1대1·단톡방 모두 동작 (2026-11-26). 이후 기능은 13번 참고
+- [x] 실제 Iris 메시지 형식 확인 — 입장 메시지는 sender=초대한 사람·members에 들어온 사람, 답장은 type 26, 사진은 type 2/27, 멘션은 attachment.mentions[].user_id. 가짜 서버 시나리오도 맞춰 고침
+- [x] 대화 기능: 어떤 LLM을 쓸지 정하고 `generate_reply()` 구현 — OpenAI `gpt-6.1-terra`. 이후 Responses API(웹 검색)·최근 대화 맥락·사진으로 확장, 번역은 `gpt-6-luna` (13번). 키·모델은 VM `/etc/kakaobot.env`(root 600)
 
 ## 발견한 문제와 해결 (2026-11-25)
 - **scrcpy가 바로 죽음:** Redroid에 opus 오디오 인코더가 없음 → `local/connect.sh`에 `--no-audio` 추가.
@@ -30,6 +30,12 @@ flowchart LR
 - **직접 SSH가 갑자기 막힘:** 이 Mac(141.223.x.x)에서 VM 22번 포트·ping 모두 타임아웃, VM과 방화벽은 정상. 짧은 시간에 SSH를 많이 열어서 학교/회사 네트워크가 막은 것으로 추정(확인 안 됨). `--tunnel-through-iap`로는 접속됨 → `IAP=1 bash local/connect.sh`.
 - **카카오톡이 뒤로 가면 메시지를 못 받음:** Redroid에는 구글 플레이 서비스(FCM 푸시)가 없어서, 다른 앱(브라우저 등)이 앞에 오면 카카오톡이 새 메시지를 받지 않음. 앞으로 띄우자 밀린 메시지 4개가 한꺼번에 들어옴 → `vm/kakao_keepfront.sh` + `kakao-front.service`: 1분마다 맨 앞 앱을 보고, 카카오톡이 아닌 상태가 2분 넘으면 카카오톡을 앞으로 띄움(꺼져 있으면 실행). `svc power stayon true`로 화면도 안 꺼지게.
 - 안드로이드 언어 ko-KR, 시간대 Asia/Seoul로 설정 (`persist.sys.*`).
+
+## 이어서 할 일 (2026-11-26)
+- [ ] 친구 아닌 단톡방 멤버 이름이 방을 열지 않아도 들어오는지 (새 방에서 시험). 안 되면 `kakao_ui.open_room()`으로 잠깐 열었다 닫기
+- [ ] 이름 직접 알려 주기(`! 내 이름은 …`)와 맥락으로 이름 추측(보조) 넣을지 결정
+- [ ] GitHub 비공개 저장소 백업
+- [ ] OpenAI 월 사용 한도 설정, 웹 검색 단가 확인
 
 ## 아직 확인 못 한 것
 - ~~GCP 7.0 커널 + Redroid 14 조합이 문제없이 도는지~~ → 설치·부팅 확인 (2026-11-25). 장시간 안정성은 아직
