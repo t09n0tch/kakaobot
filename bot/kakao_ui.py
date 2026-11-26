@@ -73,7 +73,7 @@ def leave_room(chat_id: int, bot_id: int) -> tuple[bool, str]:
 
     디버깅에서 배운 것:
     - 방을 막 열었을 때 ☰를 누르면 가끔 무시된다 → 메뉴('채팅방 설정')가 보일 때까지 다시 누른다.
-    - '채팅방 나가기'가 화면 맨 아래 가장자리에 걸려 있으면 눌러도 안 먹는다 → y < 1000 이 될 때까지 올린다.
+    - '채팅방 나가기'는 항상 메뉴 맨 아래. 스크롤 도중 화면 가장자리에 걸리면 눌러도 안 먹는다 → 끝까지 내린 뒤 누른다.
     - 확인 팝업: "채팅방을 나가시겠어요?" [취소] [나가기]
     """
     try:
@@ -89,13 +89,13 @@ def leave_room(chat_id: int, bot_id: int) -> tuple[bool, str]:
         else:
             return False, "채팅방 메뉴가 열리지 않음"
 
-        leave = None
-        for _ in range(6):
-            leave = _find("채팅방 나가기")
-            if leave and leave["y"] < 1000:
-                break
-            _adb("shell", "input", "swipe", "360", "900", "360", "400", "400")
-            time.sleep(1.2)
+        # '채팅방 나가기'는 항상 메뉴 맨 아래에 있다 → 끝까지 내린 뒤 누른다.
+        # (중간에 멈춘 상태에서 화면 아래 가장자리에 걸린 버튼은 눌러도 안 먹었다)
+        for _ in range(4):
+            _adb("shell", "input", "swipe", "360", "1000", "360", "200", "150")
+            time.sleep(0.4)
+        time.sleep(1)
+        leave = _wait("채팅방 나가기", 3)
         if not leave:
             return False, "'채팅방 나가기'를 못 찾음"
         _tap(leave)
