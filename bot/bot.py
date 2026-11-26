@@ -9,6 +9,7 @@ Iris가 넘겨주는 메시지를 WebSocket으로 받아서, 접두사(기본 "!
   !설정 역할 <이름>      → 이 방의 역할을 personas/<이름>.txt 로
                            (translator 면 모든 메시지를 한국어↔영어로 자동 번역하는 방이 된다)
   !설정 초기화           → 이 방에서 지금 이전의 대화는 맥락으로 쓰지 않기
+  !설정 나가기           → 봇이 이 방에서 나간다 (카카오톡 화면을 adb로 조작, kakao_ui.py)
 방마다 역할은 rooms.json 에 저장된다.
 """
 import base64
@@ -387,8 +388,30 @@ def on_message(chat: ChatContext):
     # 그 밖에 "!중요"처럼 붙여 쓴 말은 일반 대화로 보고 무시한다
 
 
+_ui_lock = threading.Lock()  # 화면 조작은 한 번에 하나만
+
+
+def _leave(chat: ChatContext) -> None:
+    """작별 인사가 먼저 나가도록 잠깐 기다렸다가, 카카오톡 화면을 조작해 방을 나간다."""
+    import kakao_ui
+
+    time.sleep(3)
+    with _ui_lock:
+        ok, why = kakao_ui.leave_room(int(chat.room.id), int(chat._bot_id))
+    print(f"[leave] room={chat.room.id} ok={ok} ({why})")
+    if ok:
+        with _lock:  # 방 설정도 정리
+            cfg = _read_rooms()
+            if (cfg.get("rooms") or {}).pop(str(chat.room.id), None) is not None:
+                tmp = ROOMS_FILE.with_suffix(".tmp")
+                tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                tmp.replace(ROOMS_FILE)
+    else:
+        chat.reply(f"나가기에 실패했어요 ({why}). 직접 내보내 주세요.")
+
+
 def handle_settings(chat: ChatContext, args: list[str]) -> None:
-    """!설정 [역할 <이름> | 초기화]"""
+    """!설정 [역할 <이름> | 초기화 | 나가기]"""
     p = PREFIX
     sub, val = (args + ["", ""])[:2]
     if sub == "역할":
@@ -402,6 +425,9 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
     elif sub == "초기화":
         reset_context(chat)
         chat.reply("지금까지의 대화는 잊을게요. 이제부터 새로 시작해요.")
+    elif sub == "나가기":
+        chat.reply("불러 주셔서 고마웠어요. 이 방에서 나갈게요 👋")
+        threading.Thread(target=_leave, args=(chat,), daemon=True).start()
     else:
         cfg = room_config(chat)
         chat.reply(
@@ -411,7 +437,8 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
             f"역할: {cfg['persona']}\n"
             f"\n[바꾸기]\n"
             f"{p}설정 역할 <{'/'.join(persona_names())}>\n"
-            f"{p}설정 초기화  (대화 맥락 잊기)"
+            f"{p}설정 초기화  (대화 맥락 잊기)\n"
+            f"{p}설정 나가기  (봇이 이 방에서 나감)"
         )
 
 
