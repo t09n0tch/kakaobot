@@ -37,6 +37,17 @@ def _find(label: str, exact: bool = True) -> dict | None:
     return None
 
 
+def _wait(label: str, timeout: float = 6, exact: bool = True) -> dict | None:
+    """화면에 label 이 나타날 때까지 기다린다."""
+    end = time.time() + timeout
+    while time.time() < end:
+        n = _find(label, exact)
+        if n:
+            return n
+        time.sleep(0.5)
+    return None
+
+
 def _tap(n: dict) -> None:
     _adb("shell", "input", "tap", str(n["x"]), str(n["y"]))
 
@@ -58,26 +69,40 @@ def back_to_list() -> None:
 
 
 def leave_room(chat_id: int, bot_id: int) -> tuple[bool, str]:
-    """채팅방 나가기: 방 열기 → ☰ → '채팅방 나가기' → 확인 '나가기'. (성공 여부, 설명)"""
+    """채팅방 나가기: 방 열기 → ☰ → '채팅방 나가기' → 팝업 '나가기'. (성공 여부, 설명)
+
+    디버깅에서 배운 것:
+    - 방을 막 열었을 때 ☰를 누르면 가끔 무시된다 → 메뉴('채팅방 설정')가 보일 때까지 다시 누른다.
+    - '채팅방 나가기'가 화면 맨 아래 가장자리에 걸려 있으면 눌러도 안 먹는다 → y < 1000 이 될 때까지 올린다.
+    - 확인 팝업: "채팅방을 나가시겠어요?" [취소] [나가기]
+    """
     try:
         open_room(chat_id, bot_id)
-        menu = _find("메뉴 더보기")
-        if not menu:
-            return False, "채팅방 메뉴 버튼을 못 찾음"
-        _tap(menu)
-        time.sleep(1.5)
-        leave = None
-        for _ in range(4):  # 메뉴 맨 아래에 있으니 내려 가며 찾는다
-            leave = _find("채팅방 나가기")
-            if leave:
-                break
-            _adb("shell", "input", "swipe", "360", "1000", "360", "300", "300")
+        for _ in range(4):
+            menu = _wait("메뉴 더보기", 5)
+            if not menu:
+                return False, "채팅방 메뉴 버튼을 못 찾음"
             time.sleep(0.8)
+            _tap(menu)
+            if _wait("채팅방 설정", 3):
+                break
+        else:
+            return False, "채팅방 메뉴가 열리지 않음"
+
+        leave = None
+        for _ in range(6):
+            leave = _find("채팅방 나가기")
+            if leave and leave["y"] < 1000:
+                break
+            _adb("shell", "input", "swipe", "360", "900", "360", "400", "400")
+            time.sleep(1.2)
         if not leave:
             return False, "'채팅방 나가기'를 못 찾음"
         _tap(leave)
-        time.sleep(1.5)
-        confirm = _find("나가기")  # 확인 팝업의 버튼
+
+        if not _wait("채팅방을 나가시겠어요?", 4, exact=False):
+            return False, "확인 팝업이 뜨지 않음"
+        confirm = _find("나가기")  # 팝업의 [나가기] (메뉴의 '채팅방 나가기'와 글자가 다름)
         if not confirm:
             return False, "확인 팝업의 '나가기' 버튼을 못 찾음"
         _tap(confirm)

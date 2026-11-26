@@ -9,7 +9,8 @@ Iris가 넘겨주는 메시지를 WebSocket으로 받아서, 접두사(기본 "!
   !설정 역할 <이름>      → 이 방의 역할을 personas/<이름>.txt 로
                            (translator 면 모든 메시지를 한국어↔영어로 자동 번역하는 방이 된다)
   !설정 초기화           → 이 방에서 지금 이전의 대화는 맥락으로 쓰지 않기
-  !설정 나가기           → 봇이 이 방에서 나간다 (카카오톡 화면을 adb로 조작, kakao_ui.py)
+  @봇 멘션 (누구나)      → 봇이 이 방에서 나간다 (카카오톡 화면을 adb로 조작, kakao_ui.py)
+  (멘션은 나가기 전용. 다른 명령은 모두 "!"로만 한다)
 방마다 역할은 rooms.json 에 저장된다.
 """
 import base64
@@ -366,6 +367,14 @@ def on_message(chat: ChatContext):
     if not is_target(chat):
         return
     remember_name(chat)  # 명령이 아닌 메시지도 이름은 기억해 둔다
+    if mentions_bot(chat):  # 누구든 봇을 @멘션하면 나간다 (멘션은 나가기 전용)
+        with _lock:
+            if chat.room.id in _leaving:
+                return  # 이미 나가는 중
+            _leaving.add(chat.room.id)
+        chat.reply("불러 주셔서 고마웠어요. 이 방에서 나갈게요 👋")
+        threading.Thread(target=_leave, args=(chat,), daemon=True).start()
+        return
     text = (chat.message.msg or "").strip()
     if not text.startswith(PREFIX):
         # 번역 방이면 일반 텍스트 메시지를 자동 번역한다 (사진·이모티콘 등 텍스트가 아닌 건 건너뜀)
@@ -389,6 +398,7 @@ def on_message(chat: ChatContext):
 
 
 _ui_lock = threading.Lock()  # 화면 조작은 한 번에 하나만
+_leaving: set = set()        # 나가는 중인 방 (멘션이 여러 번 와도 한 번만)
 
 
 def _leave(chat: ChatContext) -> None:
@@ -399,6 +409,8 @@ def _leave(chat: ChatContext) -> None:
     with _ui_lock:
         ok, why = kakao_ui.leave_room(int(chat.room.id), int(chat._bot_id))
     print(f"[leave] room={chat.room.id} ok={ok} ({why})")
+    with _lock:
+        _leaving.discard(chat.room.id)
     if ok:
         with _lock:  # 방 설정도 정리
             cfg = _read_rooms()
@@ -410,8 +422,28 @@ def _leave(chat: ChatContext) -> None:
         chat.reply(f"나가기에 실패했어요 ({why}). 직접 내보내 주세요.")
 
 
+def mentions_bot(chat: ChatContext) -> bool:
+    """이 메시지가 봇 계정을 @멘션했는지. 첨부(attachment) JSON의 mentions 목록에서 user_id 로 확인한다."""
+    raw = chat.raw.get("attachment") if isinstance(getattr(chat, "raw", None), dict) else None
+    raw = raw or getattr(chat.message, "attachment", None) or ""
+    if "mention" not in str(raw):
+        return False
+    print(f"[mention] room={chat.room.id} from={chat.sender.id} attachment={str(raw)[:300]}")  # 형식 확인용
+    try:
+        att = raw if isinstance(raw, dict) else json.loads(raw)
+    except Exception:
+        return False
+    bot = str(chat._bot_id)
+    for key, val in att.items():
+        if "mention" in key.lower() and isinstance(val, list):
+            for m in val:
+                if isinstance(m, dict) and str(m.get("user_id", m.get("userId", ""))) == bot:
+                    return True
+    return False
+
+
 def handle_settings(chat: ChatContext, args: list[str]) -> None:
-    """!설정 [역할 <이름> | 초기화 | 나가기]"""
+    """!설정 [역할 <이름> | 초기화]"""
     p = PREFIX
     sub, val = (args + ["", ""])[:2]
     if sub == "역할":
@@ -425,9 +457,6 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
     elif sub == "초기화":
         reset_context(chat)
         chat.reply("지금까지의 대화는 잊을게요. 이제부터 새로 시작해요.")
-    elif sub == "나가기":
-        chat.reply("불러 주셔서 고마웠어요. 이 방에서 나갈게요 👋")
-        threading.Thread(target=_leave, args=(chat,), daemon=True).start()
     else:
         cfg = room_config(chat)
         chat.reply(
@@ -438,7 +467,7 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
             f"\n[바꾸기]\n"
             f"{p}설정 역할 <{'/'.join(persona_names())}>\n"
             f"{p}설정 초기화  (대화 맥락 잊기)\n"
-            f"{p}설정 나가기  (봇이 이 방에서 나감)"
+            f"\n봇을 내보내려면 아무나 @봇이름 으로 멘션하세요."
         )
 
 
