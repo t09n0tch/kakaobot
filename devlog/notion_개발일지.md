@@ -84,8 +84,16 @@ flowchart LR
 
 | 용도 | 고른 모델 | 이유 |
 |---|---|---|
-| `! 질문` | gpt-6.1-terra | 답 품질. 웹 검색·이미지 입력 지원 |
+| `! 질문` | gpt-6.2-sol | 아래 비교에서 검색·판단·잡담 모두 terra보다 좋고, astra와 거의 같은 품질에 가격은 1/4 |
 | 번역 | gpt-6-luna | 아래 비교에서 속도와 자연스러움의 균형이 가장 좋음 |
+
+질문 모델 비교 (봇과 같은 설정: witty 말투 + 웹 검색, 2026-11-28):
+
+| 모델 | 가격 (입력/출력, 100만 토큰) | 검색 질문 | 판단 질문 | 잡담 |
+|---|---|---|---|---|
+| gpt-6.1-terra | $1 / $5 | 12.5초, 숫자 나열 | 사실만 정리 | 3.8초, 밋밋함 |
+| **gpt-6.2-sol** | $2 / $10 | **8.8초, 핵심 짚어 줌** | **사용자 상황까지 확인** | **3.5초, 가장 자연스러움** |
+| gpt-6.2-astra | $8 / $40 | 10.2초, sol과 비슷 | 가장 꼼꼼 | 5.0초 |
 
 번역 모델 비교 (메신저체 6문장, 한↔영, 중앙값):
 
@@ -191,7 +199,7 @@ bash local/connect.sh          # SSH 터널 + scrcpy로 안드로이드 화면�
 ```bash
 sudo tee /etc/kakaobot.env >/dev/null <<'EOF'
 OPENAI_API_KEY=sk-...
-OPENAI_MODEL=gpt-6.1-terra
+OPENAI_MODEL=gpt-6.2-sol
 TRANSLATE_MODEL=gpt-6-luna
 EOF
 sudo chmod 600 /etc/kakaobot.env
@@ -235,7 +243,7 @@ curl -s -X POST 127.0.0.1:3000/query -H 'Content-Type: application/json' \
 
 `/etc/kakaobot.env`에서 조절할 수 있는 값: `BOT_CONTEXT_MESSAGES`, `BOT_CONTEXT_MINUTES`, `BOT_PHOTO_MINUTES`, `BOT_PHOTO_MAX`, `BOT_WEB_SEARCH=0`(검색 끄기), `BOT_COOLDOWN`(같은 사람 재질문 간격, 기본 5초). 바꾼 뒤 `sudo systemctl restart kakaobot`.
 
-**답이 오래 걸리면 두 번 답해요.** 정확한 답(gpt-6.1-terra)이 2.5초 안에 안 끝나면, 빠른 모델(gpt-6-luna)이 "무엇을 찾아 정리할지"를 1~2문장으로 먼저 보내고, 정확한 답이 끝나면 이어서 보내요. 짧은 답을 만드는 사이에 정확한 답이 먼저 끝나면 짧은 답은 보내지 않아요. 그래서 간단한 질문은 한 번, 검색이 필요한 질문만 두 번 답해요. (`BOT_ACK_AFTER`, `FAST_MODEL`)
+**답이 오래 걸리면 두 번 답해요.** 정확한 답(gpt-6.2-sol)이 2.5초 안에 안 끝나면, 빠른 모델(gpt-6-luna)이 "무엇을 찾아 정리할지"를 1~2문장으로 먼저 보내고, 정확한 답이 끝나면 이어서 보내요. 짧은 답을 만드는 사이에 정확한 답이 먼저 끝나면 짧은 답은 보내지 않아요. 그래서 간단한 질문은 한 번, 검색이 필요한 질문만 두 번 답해요. (`BOT_ACK_AFTER`, `FAST_MODEL`)
 
 ### 4-2. 말투 바꾸기
 - 말투는 `bot/personas/<역할>.txt`만 고치면 돼요. 마크다운 금지·대화 속 지시 무시 같은 동작 규칙은 코드에 따로 있어서, 말투 파일을 어떻게 써도 봇이 망가지지 않아요.
@@ -307,7 +315,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # JDK 17, Android 
 | 항목 | 비용 |
 |---|---|
 | VM (e2-medium) | 월 $30 안팎 (무료 크레딧에서 차감, 90일 또는 $300 소진 시 VM 삭제) |
-| `! 질문` (gpt-6.1-terra, 입력 $1·출력 $5 / 100만 토큰) | 1번에 약 2~7원 (맥락 길이에 따라), 사진 1장이 붙으면 +약 2원 |
+| `! 질문` (gpt-6.2-sol, 입력 $2·출력 $10 / 100만 토큰) | 1번에 약 4~14원 (맥락 길이에 따라), 사진 1장이 붙으면 +약 4원 |
 | 웹 검색 | 검색 1번마다 별도 요금 (OpenAI 가격 페이지 확인) |
 | 번역 (gpt-6-luna) | 메시지마다 1번 (짧은 문장이라 저렴) |
 
