@@ -21,6 +21,7 @@ import re
 import os
 import threading
 import time
+import types
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -401,7 +402,7 @@ def generate_reply(chat: ChatContext, text: str) -> str:
     room = int(chat.room.id)
     instructions = (load_persona(_answer_persona(chat)) + owner_block(chat) + room_memory.prompt_block(room)
                     + room_memory.people_block(room, chat.sender.id) + COMMON_RULES)
-    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, room_memory.NOTE_PERSON_TOOL, FIND_PERSON_TOOL]
+    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, room_memory.NOTE_PERSON_TOOL, FIND_PERSON_TOOL, SCHEDULE_TOOL]
 
     # 정확한 답이 실제로 웹 검색을 시작할 때만, 빠른 모델의 짧은 답("…찾아보고 정리해 드릴게요")을 먼저 보낸다.
     # 사람 찾기·기억 같은 다른 도구나 그냥 긴 답에는 보내지 않는다. 짧은 답보다 정확한 답이 먼저 끝나면 짧은 답은 버린다.
@@ -538,6 +539,8 @@ def _run_tool(chat: ChatContext, call) -> str:
         saved = room_memory.add_rule(int(chat.room.id), rule, chat.sender.name) if rule.strip() else ""
         print(f"[memory] room={chat.room.id} 규칙 저장: {saved!r}")
         return "저장했어요" if saved else "빈 규칙이라 저장 안 함"
+    if call.name == "schedule_message":
+        return add_schedule(chat, args.get("time", ""), args.get("repeat", "daily"), args.get("task", ""))
     if call.name == "note_person":
         uid, nick = resolve_member(chat, args.get("name", ""))
         if not uid:
@@ -704,6 +707,12 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
         update_room(chat, persona=val)
         note = " 이제 이 방의 모든 메시지를 한국어↔영어로 번역해요." if val == TRANSLATOR else ""
         chat.reply(f"이 방의 역할을 '{val}'(으)로 바꿨어요.{note}")
+    elif sub == "예약":
+        if val == "지우기" and len(args) >= 3 and args[2].isdigit():
+            gone = delete_schedule(chat.room.id, int(args[2]))
+            chat.reply(f"예약을 지웠어요: {gone}" if gone else "그 번호의 예약이 없어요.")
+        else:
+            chat.reply(schedules_text(chat.room.id))
     elif sub == "기억":
         room = int(chat.room.id)
         if val == "지우기" and len(args) >= 3 and args[2].isdigit():
@@ -728,6 +737,7 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
             f"{p}설정 역할 <{'/'.join(persona_names())}>\n"
             f"{p}설정 초기화  (대화 맥락 잊기)\n"
             f"{p}설정 기억  (이 방이 배운 규칙·정보 보기/지우기)\n"
+            f"{p}설정 예약  (예약 메시지 보기/지우기)\n"
             f"\n봇을 내보내려면 아무나 @봇이름 으로 멘션하세요."
         )
 
@@ -756,6 +766,134 @@ def on_new_member(chat: ChatContext):
 @bot.on_event("error")
 def on_error(err):
     print(f"[error] event={err.event} exception={err.exception!r}")
+
+
+# ── 예약 메시지 (스케줄) ────────────────────────────────
+SCHEDULES_FILE = HERE / "schedules.json"  # {방 id: [{"time": "08:00", "repeat": "daily", "task": "...", "by": "...", "last_run": "YYYY-MM-DD"}]}
+_REPEAT_KO = {"daily": "매일", "weekdays": "평일", "weekends": "주말", "once": "한 번"}
+
+SCHEDULE_TOOL = {
+    "type": "function",
+    "name": "schedule_message",
+    "description": (
+        "이 단톡방에 정해진 시각마다 봇이 메시지를 보내도록 예약한다. 예: '매일 아침 8시마다 오늘의 운세 보내줘', "
+        "'평일 9시에 날씨 알려줘', '내일 오후 3시에 회의 알림'. 예약해 달라는 분명한 요청일 때만 쓴다."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "time": {"type": "string", "description": "한국 시각 24시간제 HH:MM (예: 08:00, 21:30)"},
+            "repeat": {"type": "string", "enum": ["daily", "weekdays", "weekends", "once"], "description": "반복 (once는 다음에 오는 그 시각 한 번)"},
+            "task": {"type": "string", "description": "그 시각에 할 일 (예: '오늘의 운세를 재밌게 알려준다')"},
+        },
+        "required": ["time", "repeat", "task"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}
+
+
+def _load_schedules() -> dict:
+    try:
+        return json.loads(SCHEDULES_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_schedules(data: dict) -> None:
+    tmp = SCHEDULES_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(SCHEDULES_FILE)
+
+
+def add_schedule(chat: ChatContext, time_str: str, repeat: str, task: str) -> str:
+    if not is_owner(chat):
+        return "예약은 주인만 할 수 있어요. 저장 안 함 (주인만 가능하다고 알려 줘)"
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(time_str))
+    if not m or not (0 <= int(m[1]) < 24 and 0 <= int(m[2]) < 60):
+        return "시각 형식이 잘못돼서 저장 안 함"
+    hhmm = f"{int(m[1]):02d}:{int(m[2]):02d}"
+    with _lock:
+        data = _load_schedules()
+        lst = data.setdefault(str(chat.room.id), [])
+        if len(lst) >= 10:
+            return "이 방 예약이 이미 10개라 저장 안 함"
+        lst.append({"time": hhmm, "repeat": repeat if repeat in _REPEAT_KO else "daily", "task": str(task)[:200],
+                    "by": chat.sender.name or "", "last_run": datetime.now(TZ).strftime("%Y-%m-%d")
+                    if datetime.now(TZ).strftime("%H:%M") >= hhmm else ""})
+        _save_schedules(data)
+    print(f"[schedule] room={chat.room.id} {hhmm} {repeat} {task!r}")
+    return f"예약했어요: {_REPEAT_KO.get(repeat, '매일')} {hhmm} — {task}"
+
+
+def schedules_text(room) -> str:
+    lst = _load_schedules().get(str(room), [])
+    if not lst:
+        return "[이 방 예약]\n(없음)\n\n'! 매일 아침 8시마다 오늘의 운세 보내줘'처럼 말하면 예약돼요 (주인만)."
+    lines = [f"{i}. {_REPEAT_KO.get(x['repeat'], x['repeat'])} {x['time']} — {x['task']}" for i, x in enumerate(lst, 1)]
+    return "[이 방 예약]\n" + "\n".join(lines) + f"\n\n{PREFIX}설정 예약 지우기 <번호>"
+
+
+def delete_schedule(room, n: int) -> str | None:
+    with _lock:
+        data = _load_schedules()
+        lst = data.get(str(room), [])
+        if not 1 <= n <= len(lst):
+            return None
+        gone = lst.pop(n - 1)
+        _save_schedules(data)
+    return gone.get("task")
+
+
+def _run_schedule(room: int, job: dict) -> None:
+    """예약 시각에 메시지를 만들어 보낸다 (질문 답변과 같은 모델·말투·기억·웹 검색)."""
+    bot_id = getattr(bot, "bot_id", None)
+    owners = [str(x) for x in (_read_rooms().get("owners") or [])]
+    sender_id = owners[0] if owners else "0"
+    chat = types.SimpleNamespace(room=types.SimpleNamespace(id=room, name=None),
+                                 sender=types.SimpleNamespace(id=sender_id, name=job.get("by") or _names.get(sender_id, "")),
+                                 message=types.SimpleNamespace(id=0), _bot_id=bot_id)
+    t = datetime.now(TZ)
+    prompt = (f"지금: {t:%Y-%m-%d} ({WEEKDAYS[t.weekday()]}) {t:%H:%M} 한국 시간\n\n"
+              f"[예약 메시지] 아무도 묻지 않았지만, 예약된 시각이 돼서 네가 먼저 이 단톡방에 보내는 메시지야.\n"
+              f"할 일: {job['task']}\n누가 질문한 것처럼 답하지 말고, 방에 먼저 말을 거는 메시지로 써.")
+    instructions = (load_persona(_answer_persona(chat)) + room_memory.prompt_block(room) + COMMON_RULES)
+    tools = [{"type": "web_search"}] if WEB_SEARCH else []
+    text = _accurate_answer(chat, job["task"], prompt, [], instructions, tools)
+    try:
+        requests.post(f"http://{IRIS_URL}/reply", json={"type": "text", "room": str(room), "data": text}, timeout=10)
+        print(f"[schedule] room={room} 보냄: {job['task']!r}")
+    except Exception as e:
+        print(f"[schedule] room={room} 보내기 실패: {e}")
+
+
+def schedule_loop() -> None:
+    """30초마다 예약을 확인해서, 시각이 된 예약을 실행한다."""
+    while True:
+        try:
+            now = datetime.now(TZ)
+            today, hhmm, wd = now.strftime("%Y-%m-%d"), now.strftime("%H:%M"), now.weekday()
+            with _lock:
+                data = _load_schedules()
+                due = []
+                for room, lst in data.items():
+                    for job in list(lst):
+                        if job.get("time") != hhmm or job.get("last_run") == today:
+                            continue
+                        rep = job.get("repeat", "daily")
+                        if (rep == "weekdays" and wd >= 5) or (rep == "weekends" and wd < 5):
+                            continue
+                        job["last_run"] = today
+                        due.append((int(room), dict(job)))
+                        if rep == "once":
+                            lst.remove(job)
+                if due:
+                    _save_schedules(data)
+            for room, job in due:
+                _pool.submit(_run_schedule, room, job)
+        except Exception as e:
+            print(f"[schedule] 오류: {e}")
+        time.sleep(30)
 
 
 def summary_loop() -> None:
@@ -806,6 +944,7 @@ def summary_loop() -> None:
 
 if __name__ == "__main__":
     threading.Thread(target=summary_loop, daemon=True).start()
+    threading.Thread(target=schedule_loop, daemon=True).start()
     print(f"Iris {IRIS_URL} 에 연결합니다 (접두사 '{PREFIX}', 방 제한: {sorted(ALLOWED_ROOMS) or '없음'})")
     print(f"LLM: 질문 {OPENAI_MODEL if _client and OPENAI_MODEL else '꺼짐 (따라 말하기)'}, 번역 {TRANSLATE_MODEL or '-'}"
           f" / 맥락: 최근 {CONTEXT_MESSAGES}개·{CONTEXT_MINUTES}분 / 기억한 이름 {len(_names)}명")
