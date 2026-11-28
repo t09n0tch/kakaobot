@@ -61,6 +61,7 @@ COMMON_RULES = (
     "- 사람 이름이 나오면 find_person 도구로 친구 목록·이 방 멤버·그 사람이 이 방에서 한 말을 먼저 찾아보고 그걸 바탕으로 답해.\n"    "- 사람을 부를 때는 질문한 사람이 쓴 호칭을 그대로 따라 써 ('지훈이형'이라고 물으면 '지훈이형'). "
     "도구로 찾은 풀네임이나 '이 방 ~님' 같은 설명조 표현은 쓰지 마. '찾아보니', '최근 톡을 보면'처럼 찾아본 티도 내지 말고, "
     "원래 알던 것처럼 자연스럽게 말해.\n"
+    "- 멤버에 대해 오래 갈 사실(근황, 취향, 일정 등)을 알게 되면 note_person 도구로 그 사람 메모에 적어 둬. 잡담·농담은 적지 마.\n"
     "- 사람에 대해 물으면, 그 사람을 오래 본 친구가 말하듯 전체적인 인상과 캐릭터를 한두 줄로 능청스럽게 그려 줘 "
     "(예: '말수는 적은데 한 번씩 툭 던지는 게 제일 웃긴 애'). 그 사람이 한 말 전체와 이 방의 기억을 종합해서 판단하고, "
     "깎아내리지 말고 같이 웃을 수 있게. 분석 보고서처럼 특징을 나열하지 마.\n"
@@ -398,8 +399,9 @@ def generate_reply(chat: ChatContext, text: str) -> str:
         + f"질문 ({chat.sender.name or '사용자'}): {text[:MAX_INPUT]}"
     )
     room = int(chat.room.id)
-    instructions = load_persona(_answer_persona(chat)) + owner_block(chat) + room_memory.prompt_block(room) + COMMON_RULES
-    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, FIND_PERSON_TOOL]
+    instructions = (load_persona(_answer_persona(chat)) + owner_block(chat) + room_memory.prompt_block(room)
+                    + room_memory.people_block(room, chat.sender.id) + COMMON_RULES)
+    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, room_memory.NOTE_PERSON_TOOL, FIND_PERSON_TOOL]
 
     # 정확한 답이 실제로 웹 검색을 시작할 때만, 빠른 모델의 짧은 답("…찾아보고 정리해 드릴게요")을 먼저 보낸다.
     # 사람 찾기·기억 같은 다른 도구나 그냥 긴 답에는 보내지 않는다. 짧은 답보다 정확한 답이 먼저 끝나면 짧은 답은 버린다.
@@ -501,6 +503,7 @@ def find_person(chat: ChatContext, name: str) -> dict:
                 pass
         found.append({
             "이름": r.get("nickname"),
+            "봇이 정리해 둔 메모": room_memory.person_notes(room, uid),
             "봇 계정과 친구": str(r.get("relation")) == "1",
             "이 방 멤버": uid in members,
             "상태 메시지": r.get("status_message") or "",
@@ -508,6 +511,23 @@ def find_person(chat: ChatContext, name: str) -> dict:
         })
     print(f"[person] room={room} {name!r} → {[f['이름'] for f in found]}")
     return {"찾은 사람": found}
+
+
+def resolve_member(chat: ChatContext, name: str) -> tuple[str | None, str]:
+    """이름(호칭 포함 가능)으로 이 방 멤버의 user_id와 닉네임을 찾는다."""
+    q = _HONORIFIC.sub("", "".join(str(name).split())) or str(name).strip()
+    if chat.sender.name and q and q in chat.sender.name:
+        return str(chat.sender.id), chat.sender.name
+    try:
+        members = (requests.get(f"http://{IRIS_URL}/room/{int(chat.room.id)}/members", timeout=5)
+                   .json().get("payload") or {}).get("members", [])
+    except Exception:
+        return None, ""
+    for m in members:
+        nick = m.get("nickname") or _names.get(str(m.get("user_id")), "")
+        if q and nick and q in nick:
+            return str(m.get("user_id")), nick
+    return None, ""
 
 
 def _run_tool(chat: ChatContext, call) -> str:
@@ -518,6 +538,13 @@ def _run_tool(chat: ChatContext, call) -> str:
         saved = room_memory.add_rule(int(chat.room.id), rule, chat.sender.name) if rule.strip() else ""
         print(f"[memory] room={chat.room.id} 규칙 저장: {saved!r}")
         return "저장했어요" if saved else "빈 규칙이라 저장 안 함"
+    if call.name == "note_person":
+        uid, nick = resolve_member(chat, args.get("name", ""))
+        if not uid:
+            return "이 방 멤버 중에서 그 사람을 못 찾아서 저장 안 함"
+        saved = room_memory.add_person_fact(int(chat.room.id), uid, nick, args.get("fact", ""))
+        print(f"[memory] room={chat.room.id} {nick} 메모 추가: {saved!r}")
+        return f"{nick} 메모에 저장했어요"
     if call.name == "find_person":
         return json.dumps(find_person(chat, args.get("name", "")), ensure_ascii=False)
     return "알 수 없는 도구"
@@ -738,7 +765,8 @@ def summary_loop() -> None:
         bot_id = getattr(bot, "bot_id", None)
         if _client and bot_id:
             try:
-                rooms = (requests.get(f"http://{IRIS_URL}/rooms", timeout=10).json().get("payload") or [])
+                data = requests.get(f"http://{IRIS_URL}/rooms", timeout=10).json()
+                rooms = data.get("rooms") or data.get("payload") or []  # Iris는 {"rooms": [...]}로 준다
             except Exception as e:
                 print(f"[summary] 방 목록 실패: {e}")
                 rooms = []
@@ -754,7 +782,7 @@ def summary_loop() -> None:
                              .json().get("payload") or {}).get("items", [])
                 except Exception:
                     continue
-                lines = []
+                lines, members = [], {}
                 for it in reversed(items):
                     j = it.get("json") or {}
                     if int(j.get("type") or 0) not in TEXT_TYPES or j.get("user_id") == str(bot_id):
@@ -762,12 +790,15 @@ def summary_loop() -> None:
                     text = (it.get("msg") or "").strip()[:MSG_CHARS]
                     if text and not text.startswith(PREFIX + "설정"):  # 설정 명령은 방 정보가 아님
                         t = datetime.fromtimestamp(int(j.get("created_at", 0)), TZ).strftime("%m-%d %H:%M")
-                        lines.append(f"[{t} {_name_of(j.get('user_id', ''), bot_id, it.get('sender'))}] {text}")
+                        uid = str(j.get("user_id", ""))
+                        nm = _name_of(uid, bot_id, it.get("sender"))
+                        members[uid] = nm
+                        lines.append(f"[{t} {nm}#{uid}] {text}")
                 if len(lines) < 5:
                     continue  # 새 대화가 거의 없으면 건너뜀
                 try:
-                    ok = room_memory.summarize_room(_client, TRANSLATE_MODEL or OPENAI_MODEL, room, lines)
-                    print(f"[summary] room={room} 새 대화 {len(lines)}줄 → 방 정보 갱신 {'성공' if ok else '실패'}")
+                    ok = room_memory.summarize_room(_client, TRANSLATE_MODEL or OPENAI_MODEL, room, lines, members)
+                    print(f"[summary] room={room} 새 대화 {len(lines)}줄, {len(members)}명 → 방 정보·멤버 메모 갱신 {'성공' if ok else '실패'}")
                 except Exception as e:
                     print(f"[summary] room={room} {type(e).__name__}: {e}")
         time.sleep(SUMMARY_HOURS * 3600)
