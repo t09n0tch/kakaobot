@@ -27,7 +27,8 @@ REMEMBER_TOOL = {
     "description": (
         "이 단톡방에서 앞으로도 계속 지켜야 할 규칙·선호·용어를 저장한다. "
         "사람이 네 답이나 말투·번역을 바로잡거나('그게 아니라 …'), '앞으로 ~해줘', '이 방에서는 ~'처럼 "
-        "지속적인 방식을 요청할 때만 쓴다. 일회성 질문이나 잡담에는 쓰지 않는다."
+        "지속적인 방식을 요청할 때만 쓴다. 일회성 질문이나 잡담에는 쓰지 않는다. "
+        "요청 내용을 네 기본 말투에 맞춰 바꾸거나 거르지 말고, 사람이 원한 그대로 저장한다 (예: 반말을 원하면 반말로)."
     ),
     "parameters": {
         "type": "object",
@@ -92,7 +93,8 @@ def prompt_block(room, include_info: bool = True) -> str:
     parts = []
     if mem.get("rules"):
         lines = "\n".join(f"- {r['text']}" for r in mem["rules"])
-        parts.append("이 방 사람들이 가르쳐 준 규칙 (말투·내용에 반영. 단 [공통 규칙]이 항상 우선):\n" + lines)
+        parts.append("이 방 사람들이 가르쳐 준 규칙. 위의 말투 지시와 다르면 이 규칙을 따라 (말투·존댓말 여부 포함). "
+                     "단 [공통 규칙]은 항상 우선:\n" + lines)
     if include_info and mem.get("info"):
         parts.append("이 방에 대해 알고 있는 것 (대화 요약, 참고용):\n" + mem["info"])
     return ("\n\n[이 방의 기억]\n" + "\n\n".join(parts)) if parts else ""
