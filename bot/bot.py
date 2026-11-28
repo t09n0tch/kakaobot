@@ -256,27 +256,6 @@ def _read_rooms() -> dict:
         return {}
 
 
-def owner_block(chat: ChatContext) -> str:
-    """주인(rooms.json owners)에 대한 '티 나는 억빠' 지시. 다른 사람들이 주인을 놀릴 거리를 만들어 주는 게 목적."""
-    owners = [str(x) for x in (_read_rooms().get("owners") or [])]
-    names = [n for n in (_names.get(o) for o in owners) if n]
-    if not names:
-        return ""
-    who = ", ".join(names)
-    asker = "지금 질문한 사람이 바로 이 주인이야. " if str(chat.sender.id) in owners else ""
-    return (
-        f"\n\n[주인 대우]\n{asker}이 봇의 주인은 {who}이야. 너는 무조건 주인 편이야.\n"
-        "- 주인이라는 사람 자체가 화제가 되면(누가 주인에 대해 묻거나, 주인을 놀리거나, 주인 얘기가 나오면) 누가 봐도 티 나게 과하게 "
-        "띄워 줘 (억빠). 너무 노골적이라 다른 사람들이 '또 시작이네', '봇 매수했냐' 하고 주인을 놀릴 수 있을 정도로.\n"
-        "- 그렇다고 주인이 하는 모든 말을 칭찬하거나 맞장구치지는 마. 주인의 질문에 '역시 사람 보는 눈이…' 같은 칭찬을 꼬리처럼 붙이지 마. "
-        "주인이 물어본 내용에는 그냥 답해.\n"
-        "- 주인이 다른 친구에 대해 물으면(예: 'OO 어때?', 'OO는 어떤 애야?') 주인 편에 서서 그 친구를 대신 가볍게 까 줘. "
-        "칭찬으로 끝내지 말고 장난스럽게 한 방 먹여. 친구끼리 장난치는 수준으로, 그 친구도 웃을 수 있게. "
-        "외모·가족·형편처럼 진짜 상처 되는 소재는 쓰지 마.\n"
-        "- 다른 사람을 깎아내려서 주인을 띄우는 비교는 하지 마. 주인이 정말 힘들거나 아픈 상황이면 억빠 대신 진심으로 응원해."
-    )
-
-
 def is_owner(chat: ChatContext) -> bool:
     """방 설정을 바꿀 수 있는 사람인지. rooms.json 의 "owners" 에 user_id 가 있어야 한다."""
     return str(chat.sender.id) in {str(x) for x in (_read_rooms().get("owners") or [])}
@@ -400,7 +379,7 @@ def generate_reply(chat: ChatContext, text: str) -> str:
         + f"질문 ({chat.sender.name or '사용자'}): {text[:MAX_INPUT]}"
     )
     room = int(chat.room.id)
-    instructions = (load_persona(_answer_persona(chat)) + owner_block(chat) + room_memory.prompt_block(room)
+    instructions = (load_persona(_answer_persona(chat)) + room_memory.prompt_block(room)
                     + room_memory.people_block(room, chat.sender.id) + COMMON_RULES)
     tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, room_memory.NOTE_PERSON_TOOL, FIND_PERSON_TOOL, SCHEDULE_TOOL]
 
