@@ -71,7 +71,6 @@ COMMON_RULES = (
     "- 웹 검색을 썼으면 답 맨 끝 줄에 가장 중요한 출처 URL 하나만 그대로 적어 ([제목](링크) 형식 금지)."
 )
 FAST_MODEL = os.environ.get("FAST_MODEL", "") or TRANSLATE_MODEL       # 먼저 보내는 짧은 답("이렇게 할게요")용
-ACK_AFTER = float(os.environ.get("BOT_ACK_AFTER", "2.5"))             # 정확한 답이 이 시간(초) 안에 안 끝나면 짧은 답을 먼저 보냄
 SUMMARY_HOURS = float(os.environ.get("BOT_SUMMARY_HOURS", "6"))     # 방 정보 요약 주기 (방별 장기 기억)
 WEB_SEARCH = os.environ.get("BOT_WEB_SEARCH", "1") != "0"             # "! 질문"에 웹 검색 허용 (0이면 끔)
 WEEKDAYS = "월화수목금토일"
@@ -375,20 +374,23 @@ def generate_reply(chat: ChatContext, text: str) -> str:
     instructions = load_persona(_answer_persona(chat)) + room_memory.prompt_block(room) + COMMON_RULES
     tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, FIND_PERSON_TOOL]
 
-    # 정확한 답(느린 모델)을 먼저 시작하고, ACK_AFTER초 안에 안 끝나면 빠른 모델의 짧은 답을 먼저 보낸다
-    fut = _pool.submit(_accurate_answer, chat, text, prompt, images, instructions, tools)
-    try:
-        return fut.result(timeout=ACK_AFTER)
-    except concurrent.futures.TimeoutError:
-        pass
-    # 짧은 답을 만드는 동안 정확한 답이 먼저 끝나면, 짧은 답은 보내지 않는다 (둘이 같이 나가면 군더더기)
-    ack_fut = _pool.submit(quick_ack, chat, text, context)
-    concurrent.futures.wait([fut, ack_fut], return_when=concurrent.futures.FIRST_COMPLETED)
-    if not fut.done():
-        ack = ack_fut.result()
-        if ack and not fut.done():
+    # 정확한 답이 실제로 웹 검색을 시작할 때만, 빠른 모델의 짧은 답("…찾아보고 정리해 드릴게요")을 먼저 보낸다.
+    # 사람 찾기·기억 같은 다른 도구나 그냥 긴 답에는 보내지 않는다. 짧은 답보다 정확한 답이 먼저 끝나면 짧은 답은 버린다.
+    done = threading.Event()
+
+    def send_ack():
+        ack = quick_ack(chat, text, context)
+        if ack and not done.is_set():
             chat.reply(ack)
-    return fut.result()
+
+    def on_search():
+        if FAST_MODEL:
+            _pool.submit(send_ack)
+
+    try:
+        return _accurate_answer(chat, text, prompt, images, instructions, tools, on_search)
+    finally:
+        done.set()
 
 
 _pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
@@ -396,7 +398,8 @@ _pool = concurrent.futures.ThreadPoolExecutor(max_workers=8)
 ACK_SYSTEM = (
     "\n\n[지금 할 일]\n"
     "너는 지금 질문에 대한 '첫 짧은 답'만 쓴다. 정확한 답은 곧 따로 나간다.\n"
-    "- 질문을 이해한 대로, 무엇을 찾아보거나 정리해서 답할지 1~2문장으로 말해. (예: '…를 찾아보고 …로 정리해 드릴게요.')\n"
+    "- 지금 웹 검색을 시작했어. 질문을 이해한 대로, 무엇을 찾아서 어떻게 정리해 줄지 1~2문장으로 말해. (예: '…를 찾아보고 …로 정리해 드릴게요.')\n"
+    "- '모르겠다', '단서를 달라', '어떤 걸 말하는지 알려 달라'처럼 되묻거나 못 한다는 말은 절대 하지 마.\n"
     "- 사실·숫자·결론은 말하지 마. 아직 확인하지 않았으니까.\n"
     "- 마크다운 쓰지 마. 위 말투를 유지해."
 )
@@ -493,12 +496,31 @@ def _run_tool(chat: ChatContext, call) -> str:
     return "알 수 없는 도구"
 
 
-def _accurate_answer(chat: ChatContext, text: str, prompt: str, images: list[str], instructions: str, tools: list) -> str:
+def _create(on_search=None, **kw):
+    """Responses API를 스트리밍으로 불러, 웹 검색이 시작되는 순간 on_search()를 한 번 부른다. 최종 응답 객체를 돌려준다."""
+    final = None
+    for ev in _client.responses.create(stream=True, **kw):
+        t = getattr(ev, "type", "")
+        if on_search and t.startswith("response.web_search_call"):
+            on_search()
+            on_search = None
+        elif t == "response.completed":
+            final = ev.response
+        elif t in ("response.failed", "error"):
+            raise RuntimeError(f"응답 실패: {getattr(ev, 'response', ev)}")
+    if final is None:
+        raise RuntimeError("응답이 끝나지 않음")
+    return final
+
+
+def _accurate_answer(chat: ChatContext, text: str, prompt: str, images: list[str], instructions: str, tools: list,
+                     on_search=None) -> str:
     """정확한 답 (OPENAI_MODEL, 웹 검색·기억 도구)."""
     room = int(chat.room.id)
     try:
         # Responses API: 모델이 필요할 때만 웹 검색을 하고, 바로잡는 말이면 기억 도구를 쓴다
-        resp = _client.responses.create(
+        resp = _create(
+            on_search,
             model=OPENAI_MODEL,
             instructions=instructions,
             input=[{"role": "user", "content": [
@@ -513,7 +535,8 @@ def _accurate_answer(chat: ChatContext, text: str, prompt: str, images: list[str
             if not calls:
                 break
             outputs = [{"type": "function_call_output", "call_id": c.call_id, "output": _run_tool(chat, c)} for c in calls]
-            resp = _client.responses.create(
+            resp = _create(
+                on_search,
                 model=OPENAI_MODEL, instructions=instructions, previous_response_id=resp.id,
                 input=outputs, tools=tools, max_output_tokens=1500,
             )
