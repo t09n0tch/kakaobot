@@ -58,6 +58,9 @@ COMMON_RULES = (
     "- 최신 정보(뉴스, 날씨, 가격, 일정, 최근 사건 등)가 필요하면 웹 검색을 써. 아는 걸로 충분하면 검색하지 마.\n"
     "- 최근 대화의 [사진 n]은 질문과 함께 첨부된 n번째 이미지야. 사진에 대해 물으면 그 이미지를 보고 답해. "
     "(사진)이라고만 적힌 건 오래돼서 첨부되지 않은 사진이야.\n"
+    "- 사람 이름이 나오면 find_person 도구로 친구 목록·이 방 멤버·그 사람이 이 방에서 한 말을 먼저 찾아보고 그걸 바탕으로 답해.\n"
+    "- 되묻지 마. 최근 대화, 이 방의 기억, 도구로 찾은 정보로 가장 그럴듯하게 짐작해서 바로 답해. "
+    "정말 아무 단서도 없을 때만, 짐작한 답과 함께 가볍게 한마디 덧붙여.\n"
     "- 누가 네 답이나 말투를 바로잡거나('그게 아니라 …') 앞으로의 방식을 요청하면 remember_rule 도구로 이 방 규칙을 저장하고, "
     "짧게 알겠다고 답한 뒤 바로잡은 대로 다시 답해.\n"
     "- 웹 검색을 썼으면 답 맨 끝 줄에 가장 중요한 출처 URL 하나만 그대로 적어 ([제목](링크) 형식 금지)."
@@ -365,7 +368,7 @@ def generate_reply(chat: ChatContext, text: str) -> str:
     )
     room = int(chat.room.id)
     instructions = load_persona(_answer_persona(chat)) + room_memory.prompt_block(room) + COMMON_RULES
-    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL]
+    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, FIND_PERSON_TOOL]
 
     # 정확한 답(느린 모델)을 먼저 시작하고, ACK_AFTER초 안에 안 끝나면 빠른 모델의 짧은 답을 먼저 보낸다
     fut = _pool.submit(_accurate_answer, chat, text, prompt, images, instructions, tools)
@@ -414,6 +417,77 @@ def quick_ack(chat: ChatContext, text: str, context: list[str]) -> str | None:
         return None
 
 
+FIND_PERSON_TOOL = {
+    "type": "function",
+    "name": "find_person",
+    "description": (
+        "사람 이름이 나오면(예: '지훈이형', '광희', '김지훈') 카카오톡 친구 목록과 이 방 멤버에서 그 사람을 찾고, "
+        "그 사람이 이 방에서 최근에 한 말을 가져온다. 그 사람에 대해 묻거나 이야기할 때 먼저 쓴다."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {"name": {"type": "string", "description": "호칭을 뺀 이름 (예: '지훈이형' → '지훈')"}},
+        "required": ["name"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}
+_HONORIFIC = re.compile(r"(이형|이오빠|이누나|이언니|형님|형|오빠|누나|언니|선배님|선배|님|씨|아|야)$")
+
+
+def find_person(chat: ChatContext, name: str) -> dict:
+    """친구 목록·이 방 멤버에서 이름으로 찾고, 이 방에서 그 사람이 한 최근 말을 붙인다 (다른 방 대화는 보지 않음)."""
+    q = _HONORIFIC.sub("", "".join(str(name).split())) or str(name).strip()
+    if not q:
+        return {"찾은 사람": []}
+    room = int(chat.room.id)
+    try:
+        rows = requests.post(f"http://{IRIS_URL}/userdb-query", timeout=5, json={
+            "query": "SELECT id, nickname, relation, status_message FROM user WHERE nickname LIKE ? LIMIT 5",
+            "bind": [f"%{q}%"]}).json().get("data") or []
+        members = {str(m.get("user_id")) for m in (requests.get(f"http://{IRIS_URL}/room/{room}/members", timeout=5)
+                                                  .json().get("payload") or {}).get("members", [])}
+    except Exception as e:
+        return {"오류": f"찾기 실패: {e}"}
+    found = []
+    for r in rows:
+        uid = str(r.get("id"))
+        said = []
+        if uid in members:
+            try:
+                logs = requests.post(f"http://{IRIS_URL}/query", timeout=5, json={
+                    "query": "SELECT message, created_at, v, user_id FROM chat_logs WHERE chat_id=? AND user_id=? "
+                             "AND type IN (1, 26) ORDER BY _id DESC LIMIT 20",
+                    "bind": [str(room), uid]}).json().get("data") or []
+                for lg in reversed(logs):
+                    t = datetime.fromtimestamp(int(lg.get("created_at") or 0), TZ).strftime("%m-%d %H:%M")
+                    said.append(f"[{t}] {(lg.get('message') or '')[:150]}")
+            except Exception:
+                pass
+        found.append({
+            "이름": r.get("nickname"),
+            "봇 계정과 친구": str(r.get("relation")) == "1",
+            "이 방 멤버": uid in members,
+            "상태 메시지": r.get("status_message") or "",
+            "이 방에서 최근에 한 말": said,
+        })
+    print(f"[person] room={room} {name!r} → {[f['이름'] for f in found]}")
+    return {"찾은 사람": found}
+
+
+def _run_tool(chat: ChatContext, call) -> str:
+    """GPT가 부른 함수 도구를 실행하고 결과를 문자열로 돌려준다."""
+    args = json.loads(call.arguments or "{}")
+    if call.name == "remember_rule":
+        rule = args.get("rule", "")
+        saved = room_memory.add_rule(int(chat.room.id), rule, chat.sender.name) if rule.strip() else ""
+        print(f"[memory] room={chat.room.id} 규칙 저장: {saved!r}")
+        return "저장했어요" if saved else "빈 규칙이라 저장 안 함"
+    if call.name == "find_person":
+        return json.dumps(find_person(chat, args.get("name", "")), ensure_ascii=False)
+    return "알 수 없는 도구"
+
+
 def _accurate_answer(chat: ChatContext, text: str, prompt: str, images: list[str], instructions: str, tools: list) -> str:
     """정확한 답 (OPENAI_MODEL, 웹 검색·기억 도구)."""
     room = int(chat.room.id)
@@ -429,15 +503,11 @@ def _accurate_answer(chat: ChatContext, text: str, prompt: str, images: list[str
             tools=tools,
             max_output_tokens=1500,
         )
-        calls = [o for o in resp.output if o.type == "function_call" and o.name == "remember_rule"]
-        if calls:  # 규칙을 저장하고, 저장했다는 결과를 돌려줘서 최종 답을 받는다
-            outputs = []
-            for c in calls:
-                rule = json.loads(c.arguments or "{}").get("rule", "")
-                saved = room_memory.add_rule(room, rule, chat.sender.name) if rule.strip() else ""
-                print(f"[memory] room={room} 규칙 저장: {saved!r}")
-                outputs.append({"type": "function_call_output", "call_id": c.call_id,
-                                "output": "저장했어요" if saved else "빈 규칙이라 저장 안 함"})
+        for _ in range(3):  # 도구(기억하기·사람 찾기)를 부르면 결과를 돌려주고 최종 답을 받는다
+            calls = [o for o in resp.output if o.type == "function_call"]
+            if not calls:
+                break
+            outputs = [{"type": "function_call_output", "call_id": c.call_id, "output": _run_tool(chat, c)} for c in calls]
             resp = _client.responses.create(
                 model=OPENAI_MODEL, instructions=instructions, previous_response_id=resp.id,
                 input=outputs, tools=tools, max_output_tokens=1500,
