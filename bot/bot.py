@@ -270,6 +270,17 @@ def _answer_persona(chat: ChatContext) -> str:
     return FALLBACK_PERSONA if persona == TRANSLATOR else persona
 
 
+_EMOTICON = re.compile(r"\([가-힣A-Za-z]{1,6}\)")  # 카카오톡 기본 이모티콘 코드: (헤헤) (하트) (최고) …
+
+
+def strip_emoticons(text: str, v: dict | None) -> str:
+    """카카오톡 기본 이모티콘 코드를 지운다. 앱에서는 그림으로 보이지만 데이터로는 '(헤헤)' 같은 글자다.
+    메시지 정보(v)에 이모티콘이 있다고 표시된 경우에만 지워서, 일반 괄호 글은 건드리지 않는다."""
+    if not v or not int(v.get("defaultEmoticonsCount") or 0) and not v.get("isSingleDefaultEmoticon"):
+        return text
+    return re.sub(r"[ \t]{2,}", " ", _EMOTICON.sub("", text)).strip()
+
+
 def translate(chat: ChatContext, text: str) -> str | None:
     """번역 방의 일반 메시지를 번역한다. 번역할 게 없으면 None."""
     if _client is None or not TRANSLATE_MODEL or not text.strip():
@@ -389,7 +400,7 @@ def on_message(chat: ChatContext):
     if not text.startswith(PREFIX):
         # 번역 방이면 일반 텍스트 메시지를 자동 번역한다 (사진·이모티콘 등 텍스트가 아닌 건 건너뜀)
         if chat.message.type in TEXT_TYPES and room_config(chat)["persona"] == TRANSLATOR:
-            out = translate(chat, text)
+            out = translate(chat, strip_emoticons(text, getattr(chat.message, "v", None)))
             if out:
                 chat.reply(out)
         return
