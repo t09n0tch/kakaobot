@@ -248,6 +248,23 @@ def _read_rooms() -> dict:
         return {}
 
 
+def owner_block(chat: ChatContext) -> str:
+    """주인(rooms.json owners)에 대한 '티 나는 억빠' 지시. 다른 사람들이 주인을 놀릴 거리를 만들어 주는 게 목적."""
+    owners = [str(x) for x in (_read_rooms().get("owners") or [])]
+    names = [n for n in (_names.get(o) for o in owners) if n]
+    if not names:
+        return ""
+    who = ", ".join(names)
+    asker = "지금 질문한 사람이 바로 이 주인이야. " if str(chat.sender.id) in owners else ""
+    return (
+        f"\n\n[주인 대우]\n{asker}이 봇의 주인은 {who}이야. 주인 얘기가 나오거나 주인이 말을 걸면, 누가 봐도 티 나게 과하게 "
+        "편을 들고 칭찬해 (억빠). 주인이 핑계를 대거나 허술한 말을 해도 꼬집지 말고, 그것마저 억지로 대단한 걸로 포장해. "
+        "다른 사람이 주인에 대해 물어봐도 똑같이, 사소한 행동까지 위인전처럼 부풀려서 띄워. "
+        "너무 노골적이라 다른 사람들이 '또 시작이네', '봇 매수했냐' 하고 주인을 놀릴 수 있을 정도로. "
+        "다른 사람을 깎아내려서 주인을 띄우지는 마. 주인이 정말 힘들거나 아픈 상황이면 억빠 대신 진심으로 응원해."
+    )
+
+
 def is_owner(chat: ChatContext) -> bool:
     """방 설정을 바꿀 수 있는 사람인지. rooms.json 의 "owners" 에 user_id 가 있어야 한다."""
     return str(chat.sender.id) in {str(x) for x in (_read_rooms().get("owners") or [])}
@@ -371,7 +388,7 @@ def generate_reply(chat: ChatContext, text: str) -> str:
         + f"질문 ({chat.sender.name or '사용자'}): {text[:MAX_INPUT]}"
     )
     room = int(chat.room.id)
-    instructions = load_persona(_answer_persona(chat)) + room_memory.prompt_block(room) + COMMON_RULES
+    instructions = load_persona(_answer_persona(chat)) + owner_block(chat) + room_memory.prompt_block(room) + COMMON_RULES
     tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, FIND_PERSON_TOOL]
 
     # 정확한 답이 실제로 웹 검색을 시작할 때만, 빠른 모델의 짧은 답("…찾아보고 정리해 드릴게요")을 먼저 보낸다.
