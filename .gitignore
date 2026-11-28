@@ -19,3 +19,6 @@ bot/names.json
 # 비밀 정보
 *.env
 .kakaobot_openai_key
+
+# 방별 장기 기억 (실제 대화 정보가 들어 있음)
+bot/memory/

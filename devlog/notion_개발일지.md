@@ -16,6 +16,8 @@
 | `!설정` | 주인 | 이 방 설정 보기 |
 | `!설정 역할 witty` / `translator` | 주인 | 방 역할 바꾸기 (짓궂은 도우미 / 번역 방) |
 | `!설정 초기화` | 주인 | 이전 대화를 맥락에서 빼기 |
+| `!설정 기억` | 주인 | 이 방이 배운 규칙·정보 보기/지우기 |
+| `! 그게 아니라 …` | 누구나 | 봇이 이 방 규칙으로 기억 |
 | `@봇` 멘션 | 누구나 | 봇이 그 방에서 나감 |
 | (누가 방에 초대됨) | — | 들어온 사람 이름으로 인사 |
 
@@ -40,7 +42,7 @@ flowchart LR
 | Redroid | Docker 안에서 도는 안드로이드. 카카오톡 앱을 여기서 실행 |
 | Iris | 카카오톡 DB를 읽어 새 메시지를 넘기고, 답장을 보내는 다리 |
 | bot.py | 메시지를 받아 명령 처리, GPT 호출 |
-| kakao-front | 카카오톡이 화면 맨 앞에 있게 지킴 (4-3) |
+| kakao-front | 카카오톡이 화면 맨 앞에 있게 지킴 (4-4) |
 
 ---
 
@@ -238,10 +240,21 @@ curl -s -X POST 127.0.0.1:3000/query -H 'Content-Type: application/json' \
 - 새 역할을 만들려면 `personas/`에 txt를 하나 추가하고 `!설정 역할 <이름>`으로 켜요.
 - 역할을 정하지 않은 방은 `witty`를 써요.
 
-### 4-3. 카카오톡이 항상 앞에 있어야 해요
+### 4-3. 방마다 따로 배우는 기억
+방마다 `bot/memory/<방 ID>.json`에 기억을 쌓고, 그 방의 GPT 호출에만 붙여요.
+
+| 기억 | 어떻게 쌓이나 | 어디에 쓰이나 |
+|---|---|---|
+| 규칙 | 누구든 `! 그게 아니라 이럴 때는 진심으로 응원해줘`처럼 바로잡으면, GPT가 기억 도구(`remember_rule`)로 규칙을 저장 | `! 질문` 답변, 번역 |
+| 방 정보 | 6시간마다, 대화가 있었던 방의 새 대화를 요약해 갱신 (사람·주제·용어·분위기, 민감정보 제외) | `! 질문` 답변 |
+
+- 주인은 `!설정 기억`으로 보고, `!설정 기억 지우기 <번호>`, `!설정 기억 초기화`로 지워요.
+- 기억은 [공통 규칙]을 바꾸지 못해요. 요약 주기는 `BOT_SUMMARY_HOURS`.
+
+### 4-4. 카카오톡이 항상 앞에 있어야 해요
 Redroid에는 구글 플레이 서비스(푸시)가 없어서, 카카오톡이 뒤로 가면 새 메시지를 받지 못해요. `kakao-front` 서비스가 1분마다 확인해서, 다른 앱이 2분 넘게 앞에 있으면 카카오톡을 다시 띄워요. scrcpy로 다른 앱을 오래 써야 하면 `sudo systemctl stop kakao-front`로 잠시 끄고, 끝나면 `start`로 켜요.
 
-### 4-4. 멘션으로 나가기
+### 4-5. 멘션으로 나가기
 카카오톡에는 나가기 API가 없어서 `bot/kakao_ui.py`가 adb로 화면을 눌러요.
 1. 방 ID로 채팅방을 바로 열어요. 카카오톡이 알림을 누를 때 쓰는 내부 화면을 root로 호출해요.
    ```bash
@@ -281,7 +294,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # JDK 17, Android 
 |---|---|
 | scrcpy가 켜지자마자 꺼짐 | Redroid에 opus 오디오 인코더가 없음. `--no-audio` (connect.sh에 들어 있음) |
 | 내 PC에서 VM으로 SSH가 타임아웃 | 네트워크가 막는 경우가 있음. `IAP=1 bash local/connect.sh`, gcloud 명령에는 `--tunnel-through-iap` |
-| 봇이 한동안 반응 안 함 | 카카오톡이 뒤로 갔는지 확인 (4-3). `systemctl is-active kakao-front` |
+| 봇이 한동안 반응 안 함 | 카카오톡이 뒤로 갔는지 확인 (4-4). `systemctl is-active kakao-front` |
 | 사람 이름이 `사용자1234`로 나옴 | 패치한 Iris인지 확인. 친구가 아닌 멤버는 봇이 그 방을 연 뒤에 이름이 들어온 경우가 있음 |
 | 로그 보기 | `journalctl -u iris -u kakaobot -u kakao-front -f` |
 
@@ -315,6 +328,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # JDK 17, Android 
 | `vm/systemd/*.service` | VM | `iris`, `kakaobot`, `kakao-front` |
 | `bot/bot.py` | VM (`kakaobot` 서비스) | 봇 본체 |
 | `bot/kakao_ui.py` | VM | 화면 조작 (나가기) |
+| `bot/room_memory.py` | VM | 방별 기억 (규칙 저장, 6시간마다 방 정보 요약) |
 | `bot/personas/*.txt` | VM | 역할별 말투 |
 | `bot/rooms.json` | VM | 주인 목록, 방별 역할 (카톡 `!설정`으로 바뀜) |
 | `local/connect.sh` | 내 PC | SSH 터널 + scrcpy |

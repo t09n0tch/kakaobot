@@ -27,6 +27,8 @@ from zoneinfo import ZoneInfo
 import requests
 from iris import Bot, ChatContext
 
+import room_memory
+
 IRIS_URL = os.environ.get("IRIS_URL", "127.0.0.1:3000")  # 반드시 IP:PORT 형식 (localhost 안 됨)
 PREFIX = os.environ.get("BOT_PREFIX", "!")
 ALLOWED_ROOMS = {r.strip() for r in os.environ.get("BOT_ROOMS", "").split(",") if r.strip()}
@@ -55,8 +57,11 @@ COMMON_RULES = (
     "- 최신 정보(뉴스, 날씨, 가격, 일정, 최근 사건 등)가 필요하면 웹 검색을 써. 아는 걸로 충분하면 검색하지 마.\n"
     "- 최근 대화의 [사진 n]은 질문과 함께 첨부된 n번째 이미지야. 사진에 대해 물으면 그 이미지를 보고 답해. "
     "(사진)이라고만 적힌 건 오래돼서 첨부되지 않은 사진이야.\n"
+    "- 누가 네 답이나 말투를 바로잡거나('그게 아니라 …') 앞으로의 방식을 요청하면 remember_rule 도구로 이 방 규칙을 저장하고, "
+    "짧게 알겠다고 답한 뒤 바로잡은 대로 다시 답해.\n"
     "- 웹 검색을 썼으면 답 맨 끝 줄에 가장 중요한 출처 URL 하나만 그대로 적어 ([제목](링크) 형식 금지)."
 )
+SUMMARY_HOURS = float(os.environ.get("BOT_SUMMARY_HOURS", "6"))     # 방 정보 요약 주기 (방별 장기 기억)
 WEB_SEARCH = os.environ.get("BOT_WEB_SEARCH", "1") != "0"             # "! 질문"에 웹 검색 허용 (0이면 끔)
 WEEKDAYS = "월화수목금토일"
 PHOTO_MINUTES = int(os.environ.get("BOT_PHOTO_MINUTES", "15"))  # 이 시간 안에 올라온 사진만 GPT에 보여 줌
@@ -289,7 +294,8 @@ def translate(chat: ChatContext, text: str) -> str | None:
         resp = _client.chat.completions.create(
             model=TRANSLATE_MODEL,
             messages=[
-                {"role": "system", "content": load_persona(TRANSLATOR) + TRANSLATE_RULES},
+                {"role": "system", "content": load_persona(TRANSLATOR)
+                 + room_memory.prompt_block(int(chat.room.id), include_info=False) + TRANSLATE_RULES},
                 {"role": "user", "content": text[:MAX_INPUT]},
             ],
             max_completion_tokens=800,
@@ -354,18 +360,34 @@ def generate_reply(chat: ChatContext, text: str) -> str:
         + ("최근 대화:\n" + "\n".join(context) + "\n\n" if context else "")
         + f"질문 ({chat.sender.name or '사용자'}): {text[:MAX_INPUT]}"
     )
+    room = int(chat.room.id)
+    instructions = load_persona(_answer_persona(chat)) + room_memory.prompt_block(room) + COMMON_RULES
+    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL]
     try:
-        # Responses API: 모델이 필요할 때만 웹 검색을 한다 (검색하면 6~9초, 안 하면 2초 안팎)
+        # Responses API: 모델이 필요할 때만 웹 검색을 하고, 바로잡는 말이면 기억 도구를 쓴다
         resp = _client.responses.create(
             model=OPENAI_MODEL,
-            instructions=load_persona(_answer_persona(chat)) + COMMON_RULES,
+            instructions=instructions,
             input=[{"role": "user", "content": [
                 {"type": "input_text", "text": prompt},
                 *({"type": "input_image", "image_url": x} for x in images),
             ]}],
-            tools=[{"type": "web_search"}] if WEB_SEARCH else [],
+            tools=tools,
             max_output_tokens=1500,
         )
+        calls = [o for o in resp.output if o.type == "function_call" and o.name == "remember_rule"]
+        if calls:  # 규칙을 저장하고, 저장했다는 결과를 돌려줘서 최종 답을 받는다
+            outputs = []
+            for c in calls:
+                rule = json.loads(c.arguments or "{}").get("rule", "")
+                saved = room_memory.add_rule(room, rule, chat.sender.name) if rule.strip() else ""
+                print(f"[memory] room={room} 규칙 저장: {saved!r}")
+                outputs.append({"type": "function_call_output", "call_id": c.call_id,
+                                "output": "저장했어요" if saved else "빈 규칙이라 저장 안 함"})
+            resp = _client.responses.create(
+                model=OPENAI_MODEL, instructions=instructions, previous_response_id=resp.id,
+                input=outputs, tools=tools, max_output_tokens=1500,
+            )
         answer = clean_answer(resp.output_text or "")
         if any(o.type == "web_search_call" for o in resp.output):
             print(f"[openai] 웹 검색 사용: {text[:40]!r}")
@@ -433,6 +455,7 @@ def _leave(chat: ChatContext) -> None:
     with _lock:
         _leaving.discard(chat.room.id)
     if ok:
+        room_memory.clear(int(chat.room.id))
         with _lock:  # 방 설정도 정리
             cfg = _read_rooms()
             if (cfg.get("rooms") or {}).pop(str(chat.room.id), None) is not None:
@@ -464,7 +487,7 @@ def mentions_bot(chat: ChatContext) -> bool:
 
 
 def handle_settings(chat: ChatContext, args: list[str]) -> None:
-    """!설정 [역할 <이름> | 초기화]"""
+    """!설정 [역할 <이름> | 초기화 | 기억 [지우기 <n> | 초기화]]"""
     p = PREFIX
     sub, val = (args + ["", ""])[:2]
     if sub == "역할":
@@ -475,6 +498,16 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
         update_room(chat, persona=val)
         note = " 이제 이 방의 모든 메시지를 한국어↔영어로 번역해요." if val == TRANSLATOR else ""
         chat.reply(f"이 방의 역할을 '{val}'(으)로 바꿨어요.{note}")
+    elif sub == "기억":
+        room = int(chat.room.id)
+        if val == "지우기" and len(args) >= 3 and args[2].isdigit():
+            gone = room_memory.delete_rule(room, int(args[2]))
+            chat.reply(f"규칙을 지웠어요: {gone}" if gone else "그 번호의 규칙이 없어요.")
+        elif val == "초기화":
+            room_memory.clear(room)
+            chat.reply("이 방의 기억(규칙·방 정보)을 모두 지웠어요.")
+        else:
+            chat.reply(room_memory.show(room) + f"\n\n{p}설정 기억 지우기 <번호> / {p}설정 기억 초기화")
     elif sub == "초기화":
         reset_context(chat)
         chat.reply("지금까지의 대화는 잊을게요. 이제부터 새로 시작해요.")
@@ -488,6 +521,7 @@ def handle_settings(chat: ChatContext, args: list[str]) -> None:
             f"\n[바꾸기]\n"
             f"{p}설정 역할 <{'/'.join(persona_names())}>\n"
             f"{p}설정 초기화  (대화 맥락 잊기)\n"
+            f"{p}설정 기억  (이 방이 배운 규칙·정보 보기/지우기)\n"
             f"\n봇을 내보내려면 아무나 @봇이름 으로 멘션하세요."
         )
 
@@ -518,7 +552,50 @@ def on_error(err):
     print(f"[error] event={err.event} exception={err.exception!r}")
 
 
+def summary_loop() -> None:
+    """SUMMARY_HOURS마다, 그동안 대화가 있었던 방의 '방 정보'를 요약해 갱신한다 (방별 장기 기억)."""
+    time.sleep(300)  # 시작 직후는 건너뛴다
+    while True:
+        bot_id = getattr(bot, "bot_id", None)
+        if _client and bot_id:
+            try:
+                rooms = (requests.get(f"http://{IRIS_URL}/rooms", timeout=10).json().get("payload") or [])
+            except Exception as e:
+                print(f"[summary] 방 목록 실패: {e}")
+                rooms = []
+            for r in rooms if isinstance(rooms, list) else []:
+                room = int(r.get("id", 0))
+                if not room:
+                    continue
+                mem = room_memory.load(room)
+                since = int(mem.get("last_summary_at") or time.time() - 24 * 3600)
+                try:
+                    items = (requests.get(f"http://{IRIS_URL}/chat/{room}/messages",
+                                          params={"limit": 100, "from_created_at": since}, timeout=10)
+                             .json().get("payload") or {}).get("items", [])
+                except Exception:
+                    continue
+                lines = []
+                for it in reversed(items):
+                    j = it.get("json") or {}
+                    if int(j.get("type") or 0) not in TEXT_TYPES or j.get("user_id") == str(bot_id):
+                        continue  # 사람이 쓴 글만 (봇 답·번역은 빼고)
+                    text = (it.get("msg") or "").strip()[:MSG_CHARS]
+                    if text and not text.startswith(PREFIX + "설정"):  # 설정 명령은 방 정보가 아님
+                        t = datetime.fromtimestamp(int(j.get("created_at", 0)), TZ).strftime("%m-%d %H:%M")
+                        lines.append(f"[{t} {_name_of(j.get('user_id', ''), bot_id, it.get('sender'))}] {text}")
+                if len(lines) < 5:
+                    continue  # 새 대화가 거의 없으면 건너뜀
+                try:
+                    ok = room_memory.summarize_room(_client, TRANSLATE_MODEL or OPENAI_MODEL, room, lines)
+                    print(f"[summary] room={room} 새 대화 {len(lines)}줄 → 방 정보 갱신 {'성공' if ok else '실패'}")
+                except Exception as e:
+                    print(f"[summary] room={room} {type(e).__name__}: {e}")
+        time.sleep(SUMMARY_HOURS * 3600)
+
+
 if __name__ == "__main__":
+    threading.Thread(target=summary_loop, daemon=True).start()
     print(f"Iris {IRIS_URL} 에 연결합니다 (접두사 '{PREFIX}', 방 제한: {sorted(ALLOWED_ROOMS) or '없음'})")
     print(f"LLM: 질문 {OPENAI_MODEL if _client and OPENAI_MODEL else '꺼짐 (따라 말하기)'}, 번역 {TRANSLATE_MODEL or '-'}"
           f" / 맥락: 최근 {CONTEXT_MESSAGES}개·{CONTEXT_MINUTES}분 / 기억한 이름 {len(_names)}명")
