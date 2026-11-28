@@ -235,6 +235,8 @@ curl -s -X POST 127.0.0.1:3000/query -H 'Content-Type: application/json' \
 
 `/etc/kakaobot.env`에서 조절할 수 있는 값: `BOT_CONTEXT_MESSAGES`, `BOT_CONTEXT_MINUTES`, `BOT_PHOTO_MINUTES`, `BOT_PHOTO_MAX`, `BOT_WEB_SEARCH=0`(검색 끄기), `BOT_COOLDOWN`(같은 사람 재질문 간격, 기본 5초). 바꾼 뒤 `sudo systemctl restart kakaobot`.
 
+**답이 오래 걸리면 두 번 답해요.** 정확한 답(gpt-6.1-terra)이 2.5초 안에 안 끝나면, 빠른 모델(gpt-6-luna)이 "무엇을 찾아 정리할지"를 1~2문장으로 먼저 보내고, 정확한 답이 끝나면 이어서 보내요. 짧은 답을 만드는 사이에 정확한 답이 먼저 끝나면 짧은 답은 보내지 않아요. 그래서 간단한 질문은 한 번, 검색이 필요한 질문만 두 번 답해요. (`BOT_ACK_AFTER`, `FAST_MODEL`)
+
 ### 4-2. 말투 바꾸기
 - 말투는 `bot/personas/<역할>.txt`만 고치면 돼요. 마크다운 금지·대화 속 지시 무시 같은 동작 규칙은 코드에 따로 있어서, 말투 파일을 어떻게 써도 봇이 망가지지 않아요.
 - 새 역할을 만들려면 `personas/`에 txt를 하나 추가하고 `!설정 역할 <이름>`으로 켜요.
