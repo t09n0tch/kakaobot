@@ -611,10 +611,17 @@ def on_message(chat: ChatContext):
     if not text.startswith(PREFIX):
         # 번역 방이면 주인이 보낸 일반 텍스트 메시지를 자동 번역한다 (사진·이모티콘 등 텍스트가 아닌 건 건너뜀)
         # 주인(rooms.json owners)의 메시지만 번역한다
-        if chat.message.type in TEXT_TYPES and room_config(chat)["persona"] == TRANSLATOR and is_owner(chat):
-            out = translate(chat, strip_emoticons(text, getattr(chat.message, "v", None)))
-            if out:
-                chat.reply(out)
+        if chat.message.type not in TEXT_TYPES:
+            return
+        if room_config(chat)["persona"] == TRANSLATOR:
+            if is_owner(chat):
+                out = translate(chat, strip_emoticons(text, getattr(chat.message, "v", None)))
+                if out:
+                    chat.reply(out)
+            return
+        # 1:1 방은 어차피 봇한테 하는 말이라 "!" 없이도 질문으로 받는다 (번역 방이면 위에서 번역이 우선)
+        if is_direct_chat(chat.room.id) and any(c.isalnum() for c in text):
+            chat.reply(generate_reply(chat, text))
         return
     rest = text[len(PREFIX):]
     if rest[:1].isspace():
@@ -628,6 +635,22 @@ def on_message(chat: ChatContext):
     if cmd == "설정" and is_owner(chat):  # 주인만. 다른 사람이 치면 조용히 무시
         handle_settings(chat, arg.split())
     # 그 밖에 "!중요"처럼 붙여 쓴 말은 일반 대화로 보고 무시한다
+
+
+_room_types: dict[int, str] = {}  # 방 id → 카카오톡 방 종류 (DirectChat, MultiChat, OM 등). 바뀌지 않아서 캐시
+
+
+def is_direct_chat(room) -> bool:
+    """1:1 채팅방인지 (카카오톡 DB chat_rooms.type == 'DirectChat')."""
+    room = int(room)
+    if room not in _room_types:
+        try:
+            rows = requests.post(f"http://{IRIS_URL}/query", timeout=5, json={
+                "query": "SELECT type FROM chat_rooms WHERE id = ?", "bind": [str(room)]}).json().get("data") or []
+            _room_types[room] = (rows[0].get("type") or "") if rows else ""
+        except Exception:
+            return False  # 못 읽으면 이번엔 1:1이 아닌 걸로 (다음 메시지에 다시 시도)
+    return _room_types[room] == "DirectChat"
 
 
 _ui_lock = threading.Lock()  # 화면 조작은 한 번에 하나만
