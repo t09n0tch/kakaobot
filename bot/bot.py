@@ -609,8 +609,9 @@ def on_message(chat: ChatContext):
         return
     text = (chat.message.msg or "").strip()
     if not text.startswith(PREFIX):
-        # 번역 방이면 일반 텍스트 메시지를 자동 번역한다 (사진·이모티콘 등 텍스트가 아닌 건 건너뜀)
-        if chat.message.type in TEXT_TYPES and room_config(chat)["persona"] == TRANSLATOR:
+        # 번역 방이면 주인이 보낸 일반 텍스트 메시지를 자동 번역한다 (사진·이모티콘 등 텍스트가 아닌 건 건너뜀)
+        # 주인(rooms.json owners)의 메시지만 번역한다
+        if chat.message.type in TEXT_TYPES and room_config(chat)["persona"] == TRANSLATOR and is_owner(chat):
             out = translate(chat, strip_emoticons(text, getattr(chat.message, "v", None)))
             if out:
                 chat.reply(out)
