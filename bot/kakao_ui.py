@@ -112,3 +112,13 @@ def leave_room(chat_id: int, bot_id: int) -> tuple[bool, str]:
         return False, f"{type(e).__name__}: {e}"
     finally:
         back_to_list()
+
+
+def confirm_send(timeout: float = 4) -> bool:
+    """이미지 공유 뒤 뜨는 확인 팝업("사진 화질이 원본으로…" [취소] [전송하기])이 있으면 [전송하기]를 누른다."""
+    n = _wait("전송하기", timeout)
+    if not n:
+        return False
+    _tap(n)
+    time.sleep(1.5)
+    return True

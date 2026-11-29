@@ -79,6 +79,8 @@ COMMON_RULES = (
     "- 웹 검색을 썼으면 답 맨 끝 줄에 가장 중요한 출처 URL 하나만 그대로 적어 ([제목](링크) 형식 금지)."
 )
 FAST_MODEL = os.environ.get("FAST_MODEL", "") or TRANSLATE_MODEL       # 먼저 보내는 짧은 답("이렇게 할게요")용
+IMAGE_MODEL = os.environ.get("IMAGE_MODEL", "gpt-image-2.6-flare")       # 그림 그리기 (flare: 빠름 약 20초, sunburst: 정교 약 60초)
+IMAGE_COOLDOWN = float(os.environ.get("BOT_IMAGE_COOLDOWN", "30"))       # 같은 사람이 다시 그림을 부탁할 수 있는 간격(초)
 SUMMARY_HOURS = float(os.environ.get("BOT_SUMMARY_HOURS", "6"))     # 방 정보 요약 주기 (방별 장기 기억)
 WEB_SEARCH = os.environ.get("BOT_WEB_SEARCH", "1") != "0"             # "! 질문"에 웹 검색 허용 (0이면 끔)
 WEEKDAYS = "월화수목금토일"
@@ -381,7 +383,7 @@ def generate_reply(chat: ChatContext, text: str) -> str:
     room = int(chat.room.id)
     instructions = (load_persona(_answer_persona(chat)) + room_memory.prompt_block(room)
                     + room_memory.people_block(room, chat.sender.id) + COMMON_RULES)
-    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, room_memory.NOTE_PERSON_TOOL, FIND_PERSON_TOOL, SCHEDULE_TOOL]
+    tools = ([{"type": "web_search"}] if WEB_SEARCH else []) + [room_memory.REMEMBER_TOOL, room_memory.NOTE_PERSON_TOOL, FIND_PERSON_TOOL, SCHEDULE_TOOL, IMAGE_TOOL]
 
     # 정확한 답이 실제로 웹 검색을 시작할 때만, 빠른 모델의 짧은 답("…찾아보고 정리해 드릴게요")을 먼저 보낸다.
     # 사람 찾기·기억 같은 다른 도구나 그냥 긴 답에는 보내지 않는다. 짧은 답보다 정확한 답이 먼저 끝나면 짧은 답은 버린다.
@@ -511,6 +513,53 @@ def resolve_member(chat: ChatContext, name: str) -> tuple[str | None, str]:
     return None, ""
 
 
+IMAGE_TOOL = {
+    "type": "function",
+    "name": "generate_image",
+    "description": (
+        "사람이 그림·이미지·짤을 그려/만들어 달라고 하면 이미지를 생성해서 이 단톡방에 보낸다. "
+        "실존 인물을 사진처럼 보이게 만들거나, 선정적·폭력적·혐오스러운 이미지는 만들지 않는다 (그런 요청이면 이 도구를 쓰지 말고 장난스럽게 거절)."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {"prompt": {"type": "string", "description": "이미지 생성 모델에 줄 자세한 영어 프롬프트 (장면, 스타일, 분위기)"}},
+        "required": ["prompt"],
+        "additionalProperties": False,
+    },
+    "strict": True,
+}
+_last_image: dict[int, float] = {}
+
+
+def make_and_send_image(chat: ChatContext, prompt: str) -> str:
+    """이미지를 만들어 방에 보낸다. 결과 설명을 GPT에게 돌려준다."""
+    user, now = int(chat.sender.id), time.time()
+    with _lock:
+        if now - _last_image.get(user, 0) < IMAGE_COOLDOWN:
+            return "같은 사람이 방금 그림을 부탁해서 이번엔 안 그림 (30초 뒤에 다시 부탁하라고 가볍게 말해 줘)"
+        _last_image[user] = now
+    chat.reply("잠깐, 그리는 중이야 🎨")
+    try:
+        t = time.time()
+        r = _client.images.generate(model=IMAGE_MODEL, prompt=str(prompt)[:2000], size="1024x1024", n=1)
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(base64.b64decode(r.data[0].b64_json))).convert("RGB")
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=90)  # PNG(약 2MB) 대신 JPEG로 보내 빠르게
+        requests.post(f"http://{IRIS_URL}/reply", timeout=30, json={
+            "type": "image", "room": str(chat.room.id), "data": base64.b64encode(buf.getvalue()).decode()})
+        import kakao_ui
+
+        with _ui_lock:
+            confirmed = kakao_ui.confirm_send()
+        print(f"[image] room={chat.room.id} {time.time()-t:.0f}s 보냄 (확인 팝업 {'누름' if confirmed else '없음'}): {prompt[:60]!r}")
+        return "이미지를 방에 보냈어. 이제 그림에 대해 짧게 한 줄만 덧붙여 (그림을 글로 다시 설명하지는 마)."
+    except Exception as e:
+        print(f"[image] 실패: {type(e).__name__}: {e}")
+        return f"이미지를 못 만들었어 ({type(e).__name__}). 못 그렸다고 짧게 말해 줘."
+
+
 def _run_tool(chat: ChatContext, call) -> str:
     """GPT가 부른 함수 도구를 실행하고 결과를 문자열로 돌려준다."""
     args = json.loads(call.arguments or "{}")
@@ -519,6 +568,8 @@ def _run_tool(chat: ChatContext, call) -> str:
         saved = room_memory.add_rule(int(chat.room.id), rule, chat.sender.name) if rule.strip() else ""
         print(f"[memory] room={chat.room.id} 규칙 저장: {saved!r}")
         return "저장했어요" if saved else "빈 규칙이라 저장 안 함"
+    if call.name == "generate_image":
+        return make_and_send_image(chat, args.get("prompt", ""))
     if call.name == "schedule_message":
         return add_schedule(chat, args.get("time", ""), args.get("repeat", "daily"), args.get("task", ""))
     if call.name == "note_person":
