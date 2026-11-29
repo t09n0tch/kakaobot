@@ -699,51 +699,60 @@ def mentions_bot(chat: ChatContext) -> bool:
     return False
 
 
+def settings_panel(chat: ChatContext, note: str = "") -> str:
+    """!설정 설명 창. note가 있으면 맨 위에 무엇이 잘못됐는지 한 줄 붙인다."""
+    p = PREFIX
+    cfg = room_config(chat)
+    return (
+        (f"{note}\n\n" if note else "")
+        + f"[이 방 설정]\n"
+        f"방 이름: {room_display_name(chat)}\n"
+        f"방 ID: {chat.room.id}\n"
+        f"역할: {cfg['persona']}\n"
+        f"\n[바꾸기]\n"
+        f"{p}설정 역할 <{'/'.join(persona_names())}>\n"
+        f"{p}설정 초기화  (대화 맥락 잊기)\n"
+        f"{p}설정 기억  (이 방이 배운 규칙·정보 보기/지우기)\n"
+        f"{p}설정 예약  (예약 메시지 보기/지우기)\n"
+        f"\n봇을 내보내려면 아무나 @봇이름 으로 멘션하세요."
+    )
+
+
 def handle_settings(chat: ChatContext, args: list[str]) -> None:
-    """!설정 [역할 <이름> | 초기화 | 기억 [지우기 <n> | 초기화]]"""
+    """!설정 [역할 <이름> | 초기화 | 기억 [지우기 <n> | 초기화] | 예약 [지우기 <n>]]
+    형식에 안 맞는 명령이 오면 무엇이 잘못됐는지와 함께 설정 창을 보여 준다."""
     p = PREFIX
     sub, val = (args + ["", ""])[:2]
-    if sub == "역할":
+    num = args[2] if len(args) >= 3 else ""
+    if not sub:
+        chat.reply(settings_panel(chat))
+    elif sub == "역할":
         names = persona_names()
-        if val not in names:
-            chat.reply(f"쓸 수 있는 역할: {', '.join(names)}\n예) {p}설정 역할 witty")
-            return
-        update_room(chat, persona=val)
-        note = " 이제 이 방의 모든 메시지를 한국어↔영어로 번역해요." if val == TRANSLATOR else ""
-        chat.reply(f"이 방의 역할을 '{val}'(으)로 바꿨어요.{note}")
-    elif sub == "예약":
-        if val == "지우기" and len(args) >= 3 and args[2].isdigit():
-            gone = delete_schedule(chat.room.id, int(args[2]))
-            chat.reply(f"예약을 지웠어요: {gone}" if gone else "그 번호의 예약이 없어요.")
+        if len(args) == 2 and val in names:
+            update_room(chat, persona=val)
+            note = " 이제 이 방의 모든 메시지를 한국어↔영어로 번역해요." if val == TRANSLATOR else ""
+            chat.reply(f"이 방의 역할을 '{val}'(으)로 바꿨어요.{note}")
         else:
-            chat.reply(schedules_text(chat.room.id))
-    elif sub == "기억":
-        room = int(chat.room.id)
-        if val == "지우기" and len(args) >= 3 and args[2].isdigit():
-            gone = room_memory.delete_rule(room, int(args[2]))
-            chat.reply(f"규칙을 지웠어요: {gone}" if gone else "그 번호의 규칙이 없어요.")
-        elif val == "초기화":
-            room_memory.clear(room)
-            chat.reply("이 방의 기억(규칙·방 정보)을 모두 지웠어요.")
-        else:
-            chat.reply(room_memory.show(room) + f"\n\n{p}설정 기억 지우기 <번호> / {p}설정 기억 초기화")
-    elif sub == "초기화":
+            why = f"'{val}'(이)라는 역할은 없어요." if val else "바꿀 역할 이름을 붙여 주세요."
+            chat.reply(settings_panel(chat, why))
+    elif sub == "초기화" and len(args) == 1:
         reset_context(chat)
         chat.reply("지금까지의 대화는 잊을게요. 이제부터 새로 시작해요.")
+    elif sub == "기억" and len(args) == 1:
+        chat.reply(room_memory.show(int(chat.room.id)) + f"\n\n{p}설정 기억 지우기 <번호> / {p}설정 기억 초기화")
+    elif sub == "기억" and val == "지우기" and len(args) == 3 and num.isdigit():
+        gone = room_memory.delete_rule(int(chat.room.id), int(num))
+        chat.reply(f"규칙을 지웠어요: {gone}" if gone else "그 번호의 규칙이 없어요.")
+    elif sub == "기억" and val == "초기화" and len(args) == 2:
+        room_memory.clear(int(chat.room.id))
+        chat.reply("이 방의 기억(규칙·방 정보·멤버 메모)을 모두 지웠어요.")
+    elif sub == "예약" and len(args) == 1:
+        chat.reply(schedules_text(chat.room.id))
+    elif sub == "예약" and val == "지우기" and len(args) == 3 and num.isdigit():
+        gone = delete_schedule(chat.room.id, int(num))
+        chat.reply(f"예약을 지웠어요: {gone}" if gone else "그 번호의 예약이 없어요.")
     else:
-        cfg = room_config(chat)
-        chat.reply(
-            f"[이 방 설정]\n"
-            f"방 이름: {room_display_name(chat)}\n"
-            f"방 ID: {chat.room.id}\n"
-            f"역할: {cfg['persona']}\n"
-            f"\n[바꾸기]\n"
-            f"{p}설정 역할 <{'/'.join(persona_names())}>\n"
-            f"{p}설정 초기화  (대화 맥락 잊기)\n"
-            f"{p}설정 기억  (이 방이 배운 규칙·정보 보기/지우기)\n"
-            f"{p}설정 예약  (예약 메시지 보기/지우기)\n"
-            f"\n봇을 내보내려면 아무나 @봇이름 으로 멘션하세요."
-        )
+        chat.reply(settings_panel(chat, f"'{p}설정 {' '.join(args)}'(은)는 없는 명령이에요."))
 
 
 @bot.on_event("new_member")
