@@ -25,3 +25,6 @@ bot/memory/
 
 # 예약 메시지 목록 (VM에서 바뀜)
 bot/schedules.json
+
+# 받아 둔 사진 원본 (지운 사진 다시 보내기용, 실제 대화 사진)
+bot/photo_cache/
